@@ -9,6 +9,8 @@ catch(PDOException $e){
 
 $user = get_user($pdo, 1);
 $userId = (int) $user["id"];
+$wallets = get_wallets($pdo, $userId);
+$defaultGoalWalletId = count($wallets) > 0 ? (string) $wallets[0]["id"] : "";
 
 $pageTitle = "Goals";
 $activePage = "goals";
@@ -38,6 +40,8 @@ $investGoalName = "";
 $takeBackGoalId = "";
 $takeBackGoalName = "";
 $takeBackCap = 0;
+$investWalletId = $defaultGoalWalletId;
+$takeBackWalletId = $defaultGoalWalletId;
 
 /* Dashboard "Set a goal" deep link (/goals.php?set=goal): land on the Goals
    tab with the Set/Edit modal already open. GET only — a failed goal_save
@@ -177,10 +181,16 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
         }
         else{
             $amountInput = trim($_POST["amount"] ?? "");
+            $walletInput = trim($_POST["wallet_id"] ?? "");
+            $walletId = ctype_digit($walletInput) ? (int) $walletInput : 0;
+            $actionWallet = $walletId > 0 ? get_wallet($pdo, $walletId, $userId) : null;
             $amountError = goal_amount_error($amountInput);
 
             if($amountError !== null){
                 $errors[] = $amountError;
+            }
+            if($actionWallet === null){
+                $errors[] = "Choose a valid wallet.";
             }
 
             /* Blocked states (per the card state machine). */
@@ -192,6 +202,9 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
                 if(empty($errors) && (int) $amountInput > (int) $goal["investment"]){
                     $errors[] = "You can take back at most " . peso((int) $goal["investment"]) . ".";
                 }
+                elseif(empty($errors) && (int) $amountInput > MAX_AMOUNT - (int) $actionWallet["balance"]){
+                    $errors[] = "The selected wallet balance would be too large.";
+                }
                 elseif(empty($errors) && (int) $amountInput > MAX_AMOUNT - (int) $user["balance"]){
                     /* A take-back adds to the cached balance — same ceiling as income. */
                     $errors[] = "Amount is too large.";
@@ -201,31 +214,37 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
                 /* Invest locks at 100%: the user marks completion instead. */
                 $errors[] = "The goal has reached its target amount. Mark it complete or take funds back.";
             }
-            elseif(empty($errors) && (int) $amountInput > (int) $user["balance"]){
+            elseif(empty($errors) && (int) $amountInput > (int) $actionWallet["balance"]){
                 /* Balance floor (27 Oct): an invest cannot exceed the money on
-                   hand — the balance is a cached sum and would render negative
-                   otherwise. Mirrors the take-back cap message above. */
-                $errors[] = "You can invest at most " . peso((int) $user["balance"]) . ".";
+                   hand in the selected wallet. */
+                $errors[] = "You can invest at most " . peso((int) $actionWallet["balance"]) . " from " . htmlspecialchars((string) $actionWallet["name"]) . ".";
             }
 
             if(empty($errors)){
-                record_goal_investment(
-                    $pdo,
-                    (int) $goal["id"],
-                    (int) $amountInput,
-                    (string) $goal["name"],
-                    $userId,
-                    $action === "invest" ? "-" : "+"
-                );
+                try{
+                    record_goal_investment(
+                        $pdo,
+                        (int) $goal["id"],
+                        (int) $amountInput,
+                        (string) $goal["name"],
+                        $userId,
+                        $action === "invest" ? "-" : "+",
+                        $walletId
+                    );
 
-                header("Location: " . app_url("goals.php?saved=" . ($action === "invest" ? "invested" : "taken")));
-                exit;
+                    header("Location: " . app_url("goals.php?saved=" . ($action === "invest" ? "invested" : "taken")));
+                    exit;
+                }
+                catch(InvalidArgumentException $e){
+                    $errors[] = $e -> getMessage();
+                }
             }
 
             if($action === "invest"){
                 $investAmount = $amountInput;
                 $investGoalId = $postedId;
                 $investGoalName = (string) $goal["name"];
+                $investWalletId = $walletInput;
                 $reopenInvestModal = true;
             }
             else{
@@ -233,6 +252,7 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
                 $takeBackGoalId = $postedId;
                 $takeBackGoalName = (string) $goal["name"];
                 $takeBackCap = (int) $goal["investment"];
+                $takeBackWalletId = $walletInput;
                 $reopenTakeBackModal = true;
             }
         }
@@ -444,13 +464,24 @@ require_once("./partials/sidebar.php");
                         <input type="hidden" name="goal_id" id="investGoalId" value="<?= htmlspecialchars($investGoalId) ?>">
 
                         <div class="mb-3">
+                            <label class="form-label" for="investWallet">Bank/Wallet</label>
+                            <select class="form-select" id="investWallet" name="wallet_id" required>
+                                <option value="" disabled <?= $investWalletId === "" ? "selected" : "" ?>>Choose a wallet&hellip;</option>
+                                <?php foreach($wallets as $wallet): ?>
+                                    <option value="<?= (int) $wallet["id"] ?>" <?= $investWalletId === (string) $wallet["id"] ? "selected" : "" ?>>
+                                        <?= htmlspecialchars($wallet["name"]) ?> &middot; <?= peso((int) $wallet["balance"]) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="mb-3">
                             <label class="form-label" for="investAmount">Amount</label>
                             <input type="text" inputmode="numeric" class="form-control" id="investAmount" name="amount"
                                    placeholder="Enter amount (integer only)" autocomplete="off"
                                    value="<?= htmlspecialchars($investAmount) ?>">
                         </div>
 
-                        <div class="form-text mb-0">This amount will be added as investment on this goal and will be deducted from your balance. <br><br> Your current balance is: <?php echo peso((int) $user["balance"]) ?></div>
+                        <div class="form-text mb-0">This amount will be deducted from the selected wallet and added to this goal's investment.</div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -483,13 +514,24 @@ require_once("./partials/sidebar.php");
                         <input type="hidden" name="goal_id" id="takebackGoalId" value="<?= htmlspecialchars($takeBackGoalId) ?>">
 
                         <div class="mb-3">
+                            <label class="form-label" for="takebackWallet">Deposit to Bank/Wallet</label>
+                            <select class="form-select" id="takebackWallet" name="wallet_id" required>
+                                <option value="" disabled <?= $takeBackWalletId === "" ? "selected" : "" ?>>Choose a wallet&hellip;</option>
+                                <?php foreach($wallets as $wallet): ?>
+                                    <option value="<?= (int) $wallet["id"] ?>" <?= $takeBackWalletId === (string) $wallet["id"] ? "selected" : "" ?>>
+                                        <?= htmlspecialchars($wallet["name"]) ?> &middot; <?= peso((int) $wallet["balance"]) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="mb-3">
                             <label class="form-label" for="takeBackAmount">Amount</label>
                             <input type="text" inputmode="numeric" class="form-control" id="takeBackAmount" name="amount"
                                    placeholder="Enter amount (integer only)" autocomplete="off"
                                    value="<?= htmlspecialchars($takeBackAmount) ?>">
                         </div>
 
-                        <div class="form-text mb-0" id="takebackHint"><?= $reopenTakeBackModal ? "You can take back up to " . peso($takeBackCap) . ". " : "" ?>Recorded as income back to your balance.</div>
+                        <div class="form-text mb-0" id="takebackHint"><?= $reopenTakeBackModal ? "You can take back up to " . peso($takeBackCap) . ". " : "" ?>The amount will be recorded as income to the selected wallet.</div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -562,7 +604,7 @@ require_once("./partials/sidebar.php");
                     if(idField){ idField.value = id; }
                     if(amount){ amount.value = ""; }
                     if(label){ label.textContent = "Take Back from " + name; }
-                    if(hint){ hint.textContent = "You can take back up to \u20B1" + cap + ". Recorded as income back to your balance."; }
+                    if(hint){ hint.textContent = "You can take back up to \u20B1" + cap + ". The amount will be recorded as income to the selected wallet."; }
                 }
                 else if(modalEl.id === "completeModal"){
                     var idField = document.getElementById("completeGoalId");

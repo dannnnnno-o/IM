@@ -77,6 +77,7 @@ require_once("./partials/sidebar.php");
             <div>
                 <div class="text-muted small mb-2">Current Balance</div>
                 <div class="balance-amount"><?= peso($user["balance"]) ?></div>
+                <a href="banks-wallets.php" class=" small text-decoration-none">View Banks/Wallets</a>
             </div>
         </div>
         <a class="btn btn-primary balance-cta" href="<?= htmlspecialchars(app_url("make-transactions.php")) ?>">Make Transaction</a>

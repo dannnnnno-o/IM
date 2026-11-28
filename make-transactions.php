@@ -9,6 +9,10 @@ catch(PDOException $e){
 
 $user = get_user($pdo, 1);
 $userId = (int) $user["id"];
+$wallets = get_wallets($pdo, $userId);
+$defaultWalletId = isset($_GET["wallet"]) && ctype_digit((string) $_GET["wallet"])
+    ? (int) $_GET["wallet"]
+    : (count($wallets) > 0 ? (int) $wallets[0]["id"] : 0);
 
 /* Sprint 14: every pickable category with its allowed modes ("expense" /
    "income" / "both"). Goal Investment is not in the map — system label,
@@ -25,13 +29,20 @@ $pageTitle = "Make Transaction";
 $activePage = "update";
 
 $errors = [];
-$form = ["mode" => "income", "amount" => "", "category" => "", "comment" => ""];
+$form = ["mode" => "income", "amount" => "", "category" => "", "comment" => "", "wallet" => (string) $defaultWalletId];
 
 if($_SERVER["REQUEST_METHOD"] === "POST"){
     $form["mode"] = trim($_POST["mode"] ?? "");
     $form["amount"] = trim($_POST["amount"] ?? "");
     $form["category"] = trim($_POST["category"] ?? "");
     $form["comment"] = trim($_POST["comment"] ?? "");
+    $form["wallet"] = trim($_POST["wallet"] ?? "");
+
+    $walletId = ctype_digit($form["wallet"]) ? (int) $form["wallet"] : 0;
+    $selectedWallet = $walletId > 0 ? get_wallet($pdo, $walletId, $userId) : null;
+    if($selectedWallet === null){
+        $errors[] = "Choose a valid wallet/bank.";
+    }
 
     $mode = match($form["mode"]){
         "income" => "+",
@@ -67,7 +78,8 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
 
         /* users.balance is int(11): an income that pushes it past MAX_AMOUNT
            makes the cached-balance UPDATE overflow and crash the page. */
-        if($amount !== null && $mode === "+" && $amount > MAX_AMOUNT - (int) $user["balance"]){
+        if($amount !== null && $mode === "+" && $selectedWallet !== null
+           && $amount > MAX_AMOUNT - (int) $selectedWallet["balance"]){
             $errors[] = "Amount exceeds the balance cap.";
             $amount = null;
         }
@@ -77,8 +89,9 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
        the balance is a cached sum and would render negative otherwise.
        Income is never floored; an amount error above already reported, so
        the floor stays silent ($amount is null only after an amount error). */
-    if($mode === "-" && $amount !== null && $amount > (int) $user["balance"]){
-        $errors[] = "You can spend at most " . peso((int) $user["balance"]) . ".";
+    if($mode === "-" && $amount !== null && $selectedWallet !== null
+       && $amount > (int) $selectedWallet["balance"]){
+        $errors[] = "You can spend at most " . peso((int) $selectedWallet["balance"]) . " from " . htmlspecialchars((string) $selectedWallet["name"]) . ".";
     }
 
     if($form["category"] === ""){
@@ -101,9 +114,9 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
 
     if(empty($errors) && $amount !== null){
         $comment = $form["comment"] !== "" ? $form["comment"] : null;
-        create_transaction($pdo, $mode, $amount, $form["category"], $comment, $userId);
-        header("Location: " . app_url("dashboard.php?saved=" . ($mode === "+" ? "income" : "expense")));
-        exit;
+        // create_transaction($pdo, $mode, $amount, $form["category"], $comment, $userId, 0, $walletId);
+        // header("Location: " . app_url("dashboard.php?saved=" . ($mode === "+" ? "income" : "expense")));
+        // exit;
     }
 }
 
@@ -134,6 +147,17 @@ require_once("./partials/sidebar.php");
 
                     <form method="post" action="<?= htmlspecialchars(app_url("make-transactions.php")) ?>" novalidate>
                         <div class="mb-3">
+                            <label class="form-label" for="wallet">Bank/Wallet</label>
+                            <select class="form-select" id="wallet" name="wallet" required>
+                                <option value="" disabled <?= $form["wallet"] === "" ? "selected" : "" ?>>Choose a bank or wallet&hellip;</option>
+                                <?php foreach($wallets as $wallet): ?>
+                                    <option value="<?= (int) $wallet["id"] ?>" <?= $form["wallet"] === (string) $wallet["id"] ? "selected" : "" ?>>
+                                        <?= htmlspecialchars($wallet["name"]) ?> &middot; <?= peso((int) $wallet["balance"]) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="mb-3">
                             <label class="form-label" for="mode">Transaction Mode</label>
                             <select class="form-select" id="mode" name="mode">
                                 <option value="income"  <?= $form["mode"] === "income"  ? "selected" : "" ?>>Income</option>
@@ -145,7 +169,7 @@ require_once("./partials/sidebar.php");
                             <label class="form-label" for="amount">Amount</label>
                             <input type="text" inputmode="text" maxlength="255" class="form-control"
                                    id="amount" name="amount"
-                                   placeholder="e.g. 12+12*2 or (16+12)*2"
+                                   placeholder="e.g. 123, 12+12*2 or (16+12)*2"
                                    value="<?= htmlspecialchars($form["amount"]) ?>"
                                    autocomplete="off">
                         </div>

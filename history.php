@@ -8,14 +8,19 @@ catch(PDOException $e){
 }
 
 $today = new DateTimeImmutable("today");
+$user = get_user($pdo, 1);
+$userId = (int) $user["id"];
 
 $pageTitle = "Transaction History";
 $activePage = "history";
 
 $perPage = 10;
+$walletInput = trim($_GET["wallet"] ?? "all");
+$walletId = ctype_digit($walletInput) ? (int) $walletInput : 0;
+$wallets = get_wallets($pdo, $userId);
 
 $typeInput = trim($_GET["type"] ?? "all");
-if(!in_array($typeInput, ["all", "income", "expense", "goal"], true)){
+if(!in_array($typeInput, ["all", "income", "expense", "goal", "transfer"], true)){
     $typeInput = "all";
 }
 
@@ -25,6 +30,7 @@ $goalOnly = $typeInput === "goal";
 $mode = match($typeInput){
     "income" => "+",
     "expense" => "-",
+    "transfer" => "transfer",
     default => "",
 };
 
@@ -42,14 +48,14 @@ if($hasErrors){
     $rows = [];
 }
 else{
-    $total = count_filtered_transactions($pdo, $mode, $period["start"], $period["end"], $goalOnly);
+    $total = count_filtered_transactions($pdo, $mode, $period["start"], $period["end"], $goalOnly, $walletId);
     $totalPages = max(1, (int) ceil($total / $perPage));
 
     $page = (int) ($_GET["page"] ?? 1);
     $page = max(1, min($page, $totalPages));
 
     $offset = ($page - 1) * $perPage;
-    $rows = get_filtered_transactions($pdo, $mode, $period["start"], $period["end"], $perPage, $offset, $goalOnly);
+    $rows = get_filtered_transactions($pdo, $mode, $period["start"], $period["end"], $perPage, $offset, $goalOnly, $walletId);
 }
 
 $countLabel = $typeInput === "all"
@@ -57,7 +63,7 @@ $countLabel = $typeInput === "all"
     : $total . " " . $typeInput . " record" . ($total === 1 ? "" : "s");
 
 /* Pagination and picker links carry the full period + type state. */
-$historyBase = array_filter(array_merge($period["state"], ["type" => $typeInput]));
+$historyBase = array_filter(array_merge($period["state"], ["type" => $typeInput, "wallet" => $walletId > 0 ? (string) $walletId : "all"]));
 
 function history_url(array $overrides, array $base){
     $query = array_merge($base, $overrides);
@@ -68,7 +74,7 @@ $periodConfig = [
     "action" => app_url("history.php"),
     "allowAllTime" => true,
     "allTimeActive" => $period["view"] === "all",
-    "extraHidden" => ["type" => $typeInput],
+    "extraHidden" => ["type" => $typeInput, "wallet" => $walletId > 0 ? (string) $walletId : "all"],
 ];
 
 require_once("./partials/header.php");
@@ -89,19 +95,39 @@ require_once("./partials/sidebar.php");
             <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3 mb-4">
                 <?php require_once("./partials/period-picker.php"); ?>
 
+                <div class="d-flex align-items-center gap-2">
+                <form method="get" action="<?= htmlspecialchars(app_url("history.php")) ?>" id="walletForm" class="d-flex align-items-center gap-2">
+                    <input type="hidden" name="view" value="<?= htmlspecialchars($period["state"]["view"]) ?>">
+                    <?php foreach(array_filter(array_diff_key($period["state"], ["view" => true])) as $stateName => $stateValue): ?>
+                        <input type="hidden" name="<?= htmlspecialchars($stateName) ?>" value="<?= htmlspecialchars($stateValue) ?>">
+                    <?php endforeach; ?>
+                    <input type="hidden" name="type" value="<?= htmlspecialchars($typeInput) ?>">
+                    <label class="form-label mb-0 me-1" for="wallet">Bank/Wallet</label>
+                    <select class="form-select form-select-sm w-auto" id="wallet" name="wallet">
+                        <option value="all" <?= $walletId === 0 ? "selected" : "" ?>>All</option>
+                        <?php foreach($wallets as $wallet): ?>
+                            <option value="<?= (int) $wallet["id"] ?>" <?= $walletId === (int) $wallet["id"] ? "selected" : "" ?>>
+                                <?= htmlspecialchars($wallet["name"]) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </form>
                 <form method="get" action="<?= htmlspecialchars(app_url("history.php")) ?>" id="typeForm" class="d-flex align-items-center gap-2">
                     <input type="hidden" name="view" value="<?= htmlspecialchars($period["state"]["view"]) ?>">
                     <?php foreach(array_filter(array_diff_key($period["state"], ["view" => true])) as $stateName => $stateValue): ?>
                         <input type="hidden" name="<?= htmlspecialchars($stateName) ?>" value="<?= htmlspecialchars($stateValue) ?>">
                     <?php endforeach; ?>
+                    <input type="hidden" name="wallet" value="<?= $walletId > 0 ? (int) $walletId : "all" ?>">
                     <label class="form-label mb-0 me-1" for="type">Type</label>
                     <select class="form-select form-select-sm w-auto" id="type" name="type">
                         <option value="all"     <?= $typeInput === "all"     ? "selected" : "" ?>>All Types</option>
                         <option value="income"  <?= $typeInput === "income"  ? "selected" : "" ?>>Income</option>
                         <option value="expense" <?= $typeInput === "expense" ? "selected" : "" ?>>Expense</option>
                         <option value="goal" <?= $typeInput === "goal" ? "selected" : "" ?>>Goal</option>
+                        <option value="transfer" <?= $typeInput === "transfer" ? "selected" : "" ?>>Transfer</option>
                     </select>
                 </form>
+                </div>
             </div>
 
             <?php if(!empty($errors)): ?>
@@ -123,6 +149,7 @@ require_once("./partials/sidebar.php");
                             <tr>
                                 <th>Date</th>
                                 <th>Category</th>
+                                <th>Bank/Wallet</th>
                                 <th>Type</th>
                                 <th class="text-end">Amount</th>
                                 <th><span class="visually-hidden">Comment</span></th>
@@ -139,6 +166,7 @@ require_once("./partials/sidebar.php");
                             <tr>
                                 <td class="col-date"><?= htmlspecialchars($txn["date"]) ?></td>
                                 <td><?= htmlspecialchars($txn["category"]) ?></td>
+                                <td><?= htmlspecialchars((string) ($txn["wallet_name"] ?? "—")) ?></td>
                                 <td class="<?= $isIncome ? "stat-income" : "stat-expense" ?>">
                                     <?= mode_label($txn["mode"]) ?>
                                 </td>
@@ -161,7 +189,7 @@ require_once("./partials/sidebar.php");
                             <?php if($hasComment): ?>
                                 <tr class="comment-row" id="<?= $commentId ?>"
                                     <?= $goalOnly ? "" : "hidden" ?>>
-                                    <td colspan="5" class="comment-cell"><?= htmlspecialchars($comment) ?></td>
+                                    <td colspan="6" class="comment-cell"><?= htmlspecialchars($comment) ?></td>
                                 </tr>
                             <?php endif; ?>
                         <?php endforeach; ?>
@@ -200,6 +228,16 @@ require_once("./partials/sidebar.php");
         if(type){
             type.addEventListener("change", function(){
                 form.submit();
+            });
+        }
+    }
+
+    var walletForm = document.getElementById("walletForm");
+    if(walletForm){
+        var walletSelect = document.getElementById("wallet");
+        if(walletSelect){
+            walletSelect.addEventListener("change", function(){
+                walletForm.submit();
             });
         }
     }

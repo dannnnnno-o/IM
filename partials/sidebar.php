@@ -3,7 +3,9 @@ $activePage = $activePage ?? '';
 
 $navItems = [
     ["key" => "dashboard", "label" => "Dashboard",         "href" => app_url("dashboard.php")],
+    ["key" => "wallets",   "label" => "Banks/Wallets",     "href" => app_url("banks-wallets.php")],
     ["key" => "update",    "label" => "Make Transaction", "href" => app_url("make-transactions.php")],
+    ["key" => "transfer",  "label" => "Money Transfer",   "href" => app_url("money-transfer.php")],
     ["key" => "history",   "label" => "Transaction History", "href" => app_url("history.php")],
     ["key" => "summary",   "label" => "Summary",           "href" => app_url("summary.php")],
     ["key" => "goals",     "label" => "Goals",             "href" => app_url("goals.php")],

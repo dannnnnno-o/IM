@@ -620,6 +620,7 @@ function save_username(object $pdo, int $userId, string $name){
    (house pattern, like insert_transaction). Table names are static here —
    never user input, so no count_rows() allowlist is needed. */
 function wipe_record_tables(object $pdo){
+    $pdo -> prepare("DELETE FROM wallets") -> execute();
     foreach(["transactions", "goal_investments", "goals", "archived_goals"] as $table){
         $pdo -> prepare("DELETE FROM $table; ") -> execute();
     }
@@ -690,7 +691,7 @@ function factory_reset_user(object $pdo, int $userId){
    reason TRUNCATE is deliberately not used in wipe_record_tables). Static
    table names; gives demo-fresh id numbering after Clear / factory reset. */
 function reset_record_counters(object $pdo){
-    foreach(["transactions", "goal_investments", "goals", "archived_goals"] as $table){
+    foreach(["transactions", "goal_investments", "goals", "archived_goals", "wallets"] as $table){
         $pdo -> prepare("ALTER TABLE $table AUTO_INCREMENT = 1; ") -> execute();
     }
 }
@@ -762,7 +763,10 @@ function peso(int $amount){
 }
 
 function mode_label(string $mode){
-    return trim($mode) === "+" ? "Income" : "Expense";
+    $mode = trim($mode);
+    if($mode === "+") return "Income";
+    if($mode === "-") return "Expense";
+    return "Transfer";
 }
 
 function mode_is_income(string $mode){
@@ -772,9 +776,9 @@ function mode_is_income(string $mode){
 /* Core write used by create_transaction() and the goal investment flows.
    Assumes an OPEN pdo transaction; commits/rollbacks are the caller's job.
    Returns the new transaction id. */
-function insert_transaction(object $pdo, string $mode, int $amount, string $category, ?string $comment, int $userId, int $goal = 0){
-    $sql = "INSERT INTO transactions (date, amount, mode, category, comment, goal)
-            VALUES (CURDATE(), :amount, :mode, :category, :comment, :goal); ";
+function insert_transaction(object $pdo, string $mode, int $amount, string $category, ?string $comment, int $userId, int $goal = 0, ?int $walletId = null, ?int $transferWalletId = null){
+    $sql = "INSERT INTO transactions (date, amount, mode, category, comment, goal, wallet_id, transfer_wallet_id)
+            VALUES (CURDATE(), :amount, :mode, :category, :comment, :goal, :wallet_id, :transfer_wallet_id); ";
 
     $statement = $pdo -> prepare($sql);
     $statement -> bindParam(":amount", $amount, PDO::PARAM_INT);
@@ -782,6 +786,8 @@ function insert_transaction(object $pdo, string $mode, int $amount, string $cate
     $statement -> bindParam(":category", $category);
     $statement -> bindParam(":comment", $comment);
     $statement -> bindParam(":goal", $goal, PDO::PARAM_INT);
+    $statement -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
+    $statement -> bindParam(":transfer_wallet_id", $transferWalletId, PDO::PARAM_INT);
     $statement -> execute();
 
     $operator = $mode === "+" ? "+" : "-";
@@ -793,17 +799,39 @@ function insert_transaction(object $pdo, string $mode, int $amount, string $cate
     $balanceStatement -> bindParam(":id", $userId, PDO::PARAM_INT);
     $balanceStatement -> execute();
 
+    if($walletId !== null){
+        $amountCheck = $operator === "-" ? $amount : MAX_AMOUNT - $amount;
+        $walletSql = $operator === "-"
+            ? "UPDATE wallets SET balance = balance - :amount
+               WHERE id = :wallet_id AND user_id = :id AND balance >= :amount_check; "
+            : "UPDATE wallets SET balance = balance + :amount
+               WHERE id = :wallet_id AND user_id = :id AND balance <= :amount_check; ";
+        $walletStatement = $pdo -> prepare($walletSql);
+        $walletStatement -> bindParam(":amount", $amount, PDO::PARAM_INT);
+        $walletStatement -> bindParam(":amount_check", $amountCheck, PDO::PARAM_INT);
+        $walletStatement -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
+        $walletStatement -> bindParam(":id", $userId, PDO::PARAM_INT);
+        $walletStatement -> execute();
+        if($walletStatement -> rowCount() !== 1){
+            throw new InvalidArgumentException("Choose a valid wallet.");
+        }
+    }
+
     return (int) $pdo -> lastInsertId();
 }
 
-function create_transaction(object $pdo, string $mode, int $amount, string $category, ?string $comment, int $userId, int $goal = 0){
+function create_transaction(object $pdo, string $mode, int $amount, string $category, ?string $comment, int $userId, int $goal = 0, ?int $walletId = null, ?int $transferWalletId = null){
     $pdo -> beginTransaction();
 
     try{
-        $transactionId = insert_transaction($pdo, $mode, $amount, $category, $comment, $userId, $goal);
+        $transactionId = insert_transaction($pdo, $mode, $amount, $category, $comment, $userId, $goal, $walletId, $transferWalletId);
 
         $pdo -> commit();
         return $transactionId;
+    }
+    catch(InvalidArgumentException $e){
+        $pdo -> rollBack();
+        throw $e;
     }
     catch(PDOException $e){
         $pdo -> rollBack();
@@ -818,7 +846,7 @@ function valid_date(string $value){
     return checkdate((int) $m[2], (int) $m[3], (int) $m[1]);
 }
 
-function get_filtered_transactions(object $pdo, string $mode, string $start, string $end, int $limit, int $offset, bool $goalOnly = false){
+function get_filtered_transactions(object $pdo, string $mode, string $start, string $end, int $limit, int $offset, bool $goalOnly = false, int $walletId = 0){
     $limit = max(1, (int) $limit);
     $offset = max(0, (int) $offset);
 
@@ -830,11 +858,16 @@ function get_filtered_transactions(object $pdo, string $mode, string $start, str
     if($goalOnly){
         $where[] = "goal = 1";
     }
+    if($walletId > 0){
+        $where[] = "(t.wallet_id = :wallet_id OR t.transfer_wallet_id = :wallet_id)";
+    }
 
-    $sql = "SELECT id, date, category, comment, mode, amount
-            FROM transactions
+    $sql = "SELECT t.id, t.date, t.category, t.comment, t.mode, t.amount,
+                   t.wallet_id, t.transfer_wallet_id, w.name AS wallet_name
+            FROM transactions t
+            LEFT JOIN wallets w ON w.id = t.wallet_id
             WHERE " . implode(" AND ", $where) . "
-            ORDER BY date DESC, id DESC
+            ORDER BY t.date DESC, t.id DESC
             LIMIT $limit OFFSET $offset; ";
 
     $statement = $pdo -> prepare($sql);
@@ -843,18 +876,24 @@ function get_filtered_transactions(object $pdo, string $mode, string $start, str
     }
     $statement -> bindParam(":start", $start);
     $statement -> bindParam(":end", $end);
+    if($walletId > 0){
+        $statement -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
+    }
     $statement -> execute();
 
     return $statement -> fetchAll(PDO::FETCH_ASSOC);
 }
 
-function count_filtered_transactions(object $pdo, string $mode, string $start, string $end, bool $goalOnly = false){
+function count_filtered_transactions(object $pdo, string $mode, string $start, string $end, bool $goalOnly = false, int $walletId = 0){
     $where = ["date BETWEEN :start AND :end"];
     if($mode !== ""){
         $where[] = "mode = :mode";
     }
     if($goalOnly){
         $where[] = "goal = 1";
+    }
+    if($walletId > 0){
+        $where[] = "(wallet_id = :wallet_id OR transfer_wallet_id = :wallet_id)";
     }
 
     $sql = "SELECT COUNT(*) AS total
@@ -867,6 +906,9 @@ function count_filtered_transactions(object $pdo, string $mode, string $start, s
     }
     $statement -> bindParam(":start", $start);
     $statement -> bindParam(":end", $end);
+    if($walletId > 0){
+        $statement -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
+    }
     $statement -> execute();
 
     $result = $statement -> fetch(PDO::FETCH_ASSOC);
@@ -1223,7 +1265,7 @@ function goal_share(int $investment, int $targetAmount){
    3. the goals.investment aggregate moved the same direction.
    Returns the transaction id. Callers validate amounts (integer, and the
    take-back cap) BEFORE calling this. */
-function record_goal_investment(object $pdo, int $goalId, int $amount, string $goalName, int $userId, string $mode){
+function record_goal_investment(object $pdo, int $goalId, int $amount, string $goalName, int $userId, string $mode, int $walletId){
     if(!in_array($mode, ["-", "+"], true)){
         throw new InvalidArgumentException("Invalid investment mode: $mode");
     }
@@ -1235,7 +1277,17 @@ function record_goal_investment(object $pdo, int $goalId, int $amount, string $g
     $pdo -> beginTransaction();
 
     try{
-        $transactionId = insert_transaction($pdo, $mode, $amount, GOAL_CATEGORY, $comment, $userId, 1);
+        $wallet = get_wallet($pdo, $walletId, $userId);
+        if($wallet === null){
+            throw new InvalidArgumentException("Choose a valid wallet.");
+        }
+        if($isInvest && $amount > (int) $wallet["balance"]){
+            throw new InvalidArgumentException("You can invest at most " . peso((int) $wallet["balance"]) . " from " . $wallet["name"] . ".");
+        }
+        if(!$isInvest && $amount > MAX_AMOUNT - (int) $wallet["balance"]){
+            throw new InvalidArgumentException("The selected wallet balance would be too large.");
+        }
+        $transactionId = insert_transaction($pdo, $mode, $amount, GOAL_CATEGORY, $comment, $userId, 1, $walletId);
 
         $ledgerSql = "INSERT INTO goal_investments (goal_id, transaction_id, amount)
                       VALUES (:goal_id, :transaction_id, :amount); ";
@@ -1256,6 +1308,248 @@ function record_goal_investment(object $pdo, int $goalId, int $amount, string $g
 
         $pdo -> commit();
         return $transactionId;
+    }
+    catch(InvalidArgumentException $e){
+        $pdo -> rollBack();
+        throw $e;
+    }
+    catch(PDOException $e){
+        $pdo -> rollBack();
+        throw $e;
+    }
+}
+
+/* ---- Wallets and transfers ------------------------------------------- */
+
+const MAX_WALLET_NAME_LENGTH = 50;
+
+function get_wallets(object $pdo, int $userId){
+    $sql = "SELECT id, name, balance
+            FROM wallets
+            WHERE user_id = :id
+            ORDER BY id ASC; ";
+    $statement = $pdo -> prepare($sql);
+    $statement -> bindParam(":id", $userId, PDO::PARAM_INT);
+    $statement -> execute();
+    return $statement -> fetchAll(PDO::FETCH_ASSOC);
+}
+
+function get_wallet(object $pdo, int $walletId, int $userId){
+    $sql = "SELECT id, name, balance
+            FROM wallets
+            WHERE id = :id AND user_id = :user_id; ";
+    $statement = $pdo -> prepare($sql);
+    $statement -> bindParam(":id", $walletId, PDO::PARAM_INT);
+    $statement -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+    $statement -> execute();
+    $row = $statement -> fetch(PDO::FETCH_ASSOC);
+    return $row === false ? null : $row;
+}
+
+function rename_wallet(object $pdo, int $walletId, int $userId, string $name){
+    $name = trim($name);
+    if($name === ""){
+        return ["ok" => false, "error" => "Wallet/bank name is required."];
+    }
+    if(mb_strlen($name) > MAX_WALLET_NAME_LENGTH){
+        return ["ok" => false, "error" => "Wallet/bank name must be " . MAX_WALLET_NAME_LENGTH . " characters or fewer."];
+    }
+
+    $wallet = get_wallet($pdo, $walletId, $userId);
+    if($wallet === null){
+        return ["ok" => false, "error" => "Choose a valid wallet/bank."];
+    }
+
+    $sql = "SELECT id FROM wallets
+            WHERE user_id = :user_id
+              AND id <> :wallet_id
+              AND LOWER(name) = LOWER(:name)
+            LIMIT 1; ";
+    $statement = $pdo -> prepare($sql);
+    $statement -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+    $statement -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
+    $statement -> bindParam(":name", $name);
+    $statement -> execute();
+    if($statement -> fetch() !== false){
+        return ["ok" => false, "error" => "That wallet/bank already exists."];
+    }
+
+    $update = $pdo -> prepare("UPDATE wallets SET name = :name
+                               WHERE id = :wallet_id AND user_id = :user_id; ");
+    $update -> bindParam(":name", $name);
+    $update -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
+    $update -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+    $update -> execute();
+
+    return ["ok" => true, "error" => null];
+}
+
+function create_wallet(object $pdo, int $userId, string $name, int $initialBalance){
+    $name = trim($name);
+    if($name === ""){
+        return ["ok" => false, "error" => "Wallet/bank name is required."];
+    }
+    if(mb_strlen($name) > MAX_WALLET_NAME_LENGTH){
+        return ["ok" => false, "error" => "Wallet/bank name must be " . MAX_WALLET_NAME_LENGTH . " characters or fewer."];
+    }
+    if($initialBalance < 0 || $initialBalance > MAX_AMOUNT){
+        return ["ok" => false, "error" => "Initial balance must be between ₱0 and " . peso(MAX_AMOUNT) . "."];
+    }
+
+    $total = $pdo -> prepare("SELECT COALESCE(SUM(balance), 0) AS total
+                              FROM wallets WHERE user_id = :user_id; ");
+    $total -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+    $total -> execute();
+    $totalRow = $total -> fetch(PDO::FETCH_ASSOC);
+    if($initialBalance > MAX_AMOUNT - (int) ($totalRow["total"] ?? 0)){
+        return ["ok" => false, "error" => "The total balance across wallets would be too large."];
+    }
+
+    $sql = "SELECT id FROM wallets
+            WHERE user_id = :user_id AND LOWER(name) = LOWER(:name)
+            LIMIT 1; ";
+    $statement = $pdo -> prepare($sql);
+    $statement -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+    $statement -> bindParam(":name", $name);
+    $statement -> execute();
+    if($statement -> fetch() !== false){
+        return ["ok" => false, "error" => "That wallet/bank already exists."];
+    }
+
+    $pdo -> beginTransaction();
+    try{
+        $insert = $pdo -> prepare("INSERT INTO wallets (user_id, name, balance)
+                                   VALUES (:user_id, :name, :balance); ");
+        $insert -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+        $insert -> bindParam(":name", $name);
+        $insert -> bindParam(":balance", $initialBalance, PDO::PARAM_INT);
+        $insert -> execute();
+        $walletId = (int) $pdo -> lastInsertId();
+
+        $update = $pdo -> prepare("UPDATE users SET balance = balance + :balance WHERE id = :user_id; ");
+        $update -> bindParam(":balance", $initialBalance, PDO::PARAM_INT);
+        $update -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+        $update -> execute();
+
+        if($initialBalance > 0){
+            $comment = "Added wallet \"" . $name . "\" with " . peso($initialBalance) . " balance";
+            $ledger = $pdo -> prepare("INSERT INTO transactions
+                (date, amount, mode, category, comment, goal, wallet_id)
+                VALUES (CURDATE(), :amount, '+', 'Bank/Wallet', :comment, 0, :wallet_id); ");
+            $ledger -> bindParam(":amount", $initialBalance, PDO::PARAM_INT);
+            $ledger -> bindParam(":comment", $comment);
+            $ledger -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
+            $ledger -> execute();
+        }
+
+        $pdo -> commit();
+        return ["ok" => true, "error" => null, "id" => $walletId];
+    }
+    catch(PDOException $e){
+        $pdo -> rollBack();
+        throw $e;
+    }
+}
+
+function wallet_sums(object $pdo, int $walletId, int $userId, string $start, string $end){
+    $sql = "SELECT
+                COALESCE(SUM(CASE WHEN mode = '+' AND wallet_id = :wallet_id THEN amount ELSE 0 END), 0) AS income,
+                COALESCE(SUM(CASE WHEN mode = '-' AND wallet_id = :wallet_id_expense THEN amount ELSE 0 END), 0) AS expense
+            FROM transactions
+            WHERE date BETWEEN :start AND :end
+              AND mode IN ('+', '-')
+              AND (wallet_id = :wallet_id_income OR wallet_id = :wallet_id_expense); ";
+    $statement = $pdo -> prepare($sql);
+    $statement -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
+    $statement -> bindParam(":wallet_id_expense", $walletId, PDO::PARAM_INT);
+    $statement -> bindParam(":wallet_id_income", $walletId, PDO::PARAM_INT);
+    $statement -> bindParam(":start", $start);
+    $statement -> bindParam(":end", $end);
+    $statement -> execute();
+    $row = $statement -> fetch(PDO::FETCH_ASSOC);
+    return [
+        "income" => (int) ($row["income"] ?? 0),
+        "expense" => (int) ($row["expense"] ?? 0),
+    ];
+}
+
+function create_wallet_transfer(object $pdo, int $userId, int $sourceId, int $destinationId, int $amount, int $fee, ?string $comment){
+    $source = get_wallet($pdo, $sourceId, $userId);
+    $destination = get_wallet($pdo, $destinationId, $userId);
+    if($source === null || $destination === null){
+        return ["ok" => false, "error" => "Choose valid source and destination wallets."];
+    }
+    if($sourceId === $destinationId){
+        return ["ok" => false, "error" => "Source and destination wallets must be different."];
+    }
+    if($amount <= 0 || $amount > MAX_AMOUNT){
+        return ["ok" => false, "error" => "Transfer amount must be greater than zero."];
+    }
+    if($fee < 0 || $fee > MAX_AMOUNT){
+        return ["ok" => false, "error" => "Transfer fee must be zero or a positive whole number."];
+    }
+    $availableTransfer = max(0, (int) $source["balance"] - $fee);
+    if($amount > $availableTransfer){
+        return ["ok" => false, "error" => "You can transfer at most " . peso($availableTransfer) . " after the fee."];
+    }
+    if($amount > MAX_AMOUNT - (int) $destination["balance"]){
+        return ["ok" => false, "error" => "The destination wallet balance would be too large."];
+    }
+
+    $pdo -> beginTransaction();
+    try{
+        $debit = $pdo -> prepare("UPDATE wallets SET balance = balance - :amount
+                                  WHERE id = :id AND user_id = :user_id AND balance >= :check_amount; ");
+        $debit -> bindParam(":amount", $amount, PDO::PARAM_INT);
+        $debit -> bindParam(":check_amount", $amount, PDO::PARAM_INT);
+        $debit -> bindParam(":id", $sourceId, PDO::PARAM_INT);
+        $debit -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+        $debit -> execute();
+        if($debit -> rowCount() !== 1){
+            throw new InvalidArgumentException("Insufficient wallet balance.");
+        }
+
+        $credit = $pdo -> prepare("UPDATE wallets SET balance = balance + :amount
+                                   WHERE id = :id AND user_id = :user_id; ");
+        $credit -> bindParam(":amount", $amount, PDO::PARAM_INT);
+        $credit -> bindParam(":id", $destinationId, PDO::PARAM_INT);
+        $credit -> bindParam(":user_id", $userId, PDO::PARAM_INT);
+        $credit -> execute();
+        if($credit -> rowCount() !== 1){
+            throw new InvalidArgumentException("Choose a valid destination wallet.");
+        }
+
+        $transferComment = $comment !== null && trim($comment) !== ""
+            ? trim($comment)
+            : "Transfer to " . $destination["name"];
+        $insert = $pdo -> prepare("INSERT INTO transactions
+            (date, amount, mode, category, comment, goal, wallet_id, transfer_wallet_id)
+            VALUES (CURDATE(), :amount, 'transfer', 'Money Transfer', :comment, 0, :source, :destination); ");
+        $insert -> bindParam(":amount", $amount, PDO::PARAM_INT);
+        $insert -> bindParam(":comment", $transferComment);
+        $insert -> bindParam(":source", $sourceId, PDO::PARAM_INT);
+        $insert -> bindParam(":destination", $destinationId, PDO::PARAM_INT);
+        $insert -> execute();
+
+        if($fee > 0){
+            insert_transaction(
+                $pdo,
+                "-",
+                $fee,
+                "Transfer Fee",
+                "Fee for transfer to " . $destination["name"],
+                $userId,
+                0,
+                $sourceId
+            );
+        }
+
+        $pdo -> commit();
+        return ["ok" => true, "error" => null];
+    }
+    catch(InvalidArgumentException $e){
+        $pdo -> rollBack();
+        return ["ok" => false, "error" => $e -> getMessage()];
     }
     catch(PDOException $e){
         $pdo -> rollBack();
