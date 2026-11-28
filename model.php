@@ -55,6 +55,128 @@ const MAX_USERNAME_LENGTH = 50;
    UPDATE against SQLSTATE 22003 "out of range". */
 const MAX_AMOUNT = 2147483647;
 
+function parse_amount_expression(string $input): ?int{
+    if(strlen($input) > 255){
+        return null;
+    }
+
+    $tokens = [];
+    $offset = 0;
+    while($offset < strlen($input)){
+        if(!preg_match('/\G\s*(\d+|[()+*-])\s*/', $input, $match, 0, $offset)){
+            return null;
+        }
+        $tokens[] = $match[1];
+        $offset += strlen($match[0]);
+    }
+
+    if($tokens === []){
+        return null;
+    }
+
+    $index = 0;
+    $parseExpression = null;
+    $parseTerm = null;
+    $parseFactor = null;
+
+    $parseFactor = function() use (&$tokens, &$index, &$parseExpression, &$parseFactor): ?int{
+        $token = $tokens[$index] ?? null;
+
+        if($token === "+" || $token === "-"){
+            $index++;
+            $value = $parseFactor();
+            if($value === null || ($token === "-" && $value === PHP_INT_MIN)){
+                return null;
+            }
+            return $token === "-" ? -$value : $value;
+        }
+
+        if($token === "("){
+            $index++;
+            $value = $parseExpression();
+            if($value === null || ($tokens[$index] ?? null) !== ")"){
+                return null;
+            }
+            $index++;
+            return $value;
+        }
+
+        if($token === null || !ctype_digit($token)){
+            return null;
+        }
+
+        $digits = ltrim($token, "0");
+        $digits = $digits === "" ? "0" : $digits;
+        $maxInteger = (string) PHP_INT_MAX;
+        if(strlen($digits) > strlen($maxInteger)
+            || (strlen($digits) === strlen($maxInteger) && strcmp($digits, $maxInteger) > 0)){
+            return null;
+        }
+
+        $index++;
+        return (int) $digits;
+    };
+
+    $parseTerm = function() use (&$tokens, &$index, &$parseFactor): ?int{
+        $value = $parseFactor();
+        if($value === null){
+            return null;
+        }
+
+        while(($tokens[$index] ?? null) === "*"){
+            $index++;
+            $right = $parseFactor();
+            if($right === null){
+                return null;
+            }
+            $product = $value * $right;
+            if(!is_int($product)){
+                return null;
+            }
+            $value = $product;
+        }
+        return $value;
+    };
+
+    $parseExpression = function() use (&$tokens, &$index, &$parseTerm): ?int{
+        $value = $parseTerm();
+        if($value === null){
+            return null;
+        }
+
+        while(($tokens[$index] ?? null) === "+" || ($tokens[$index] ?? null) === "-"){
+            $operator = $tokens[$index++];
+            $right = $parseTerm();
+            if($right === null){
+                return null;
+            }
+
+            if($operator === "+"){
+                if($right > 0 && $value > PHP_INT_MAX - $right){
+                    return null;
+                }
+                if($right < 0 && $value < PHP_INT_MIN - $right){
+                    return null;
+                }
+                $value += $right;
+            }
+            else{
+                if($right < 0 && $value > PHP_INT_MAX + $right){
+                    return null;
+                }
+                if($right > 0 && $value < PHP_INT_MIN + $right){
+                    return null;
+                }
+                $value -= $right;
+            }
+        }
+        return $value;
+    };
+
+    $value = $parseExpression();
+    return $value !== null && $index === count($tokens) ? $value : null;
+}
+
 /* Custom categories live in users.categories as a JSON array. Since Sprint
    14 each entry is an object {"name":…, "type":…}; legacy entries are
    plain strings and read as "both" (migration tolerance — the blob is only

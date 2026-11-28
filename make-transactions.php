@@ -48,18 +48,26 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
     if($form["amount"] === ""){
         $errors[] = "Amount is required.";
     }
-    elseif(!ctype_digit($form["amount"]) || (int) $form["amount"] <= 0){
-        $errors[] = "Amount must be a whole positive number.";
-    }
-    elseif(strlen($form["amount"]) > 10 || (int) $form["amount"] > MAX_AMOUNT){
-        $errors[] = "Amount is too large.";
+    elseif(strlen($form["amount"]) > 255){
+        $errors[] = "Amount expression must be 255 characters or fewer.";
     }
     else{
-        $amount = (int) $form["amount"];
+        $amount = parse_amount_expression($form["amount"]);
+        if($amount === null){
+            $errors[] = "Enter a valid whole-number expression using +, -, *, and parentheses.";
+        }
+        elseif($amount <= 0){
+            $errors[] = "Amount must be greater than zero.";
+            $amount = null;
+        }
+        elseif($amount > MAX_AMOUNT){
+            $errors[] = "Amount is too large.";
+            $amount = null;
+        }
 
         /* users.balance is int(11): an income that pushes it past MAX_AMOUNT
            makes the cached-balance UPDATE overflow and crash the page. */
-        if($mode === "+" && $amount > MAX_AMOUNT - (int) $user["balance"]){
+        if($amount !== null && $mode === "+" && $amount > MAX_AMOUNT - (int) $user["balance"]){
             $errors[] = "Amount exceeds the balance cap.";
             $amount = null;
         }
@@ -135,9 +143,9 @@ require_once("./partials/sidebar.php");
 
                         <div class="mb-3">
                             <label class="form-label" for="amount">Amount</label>
-                            <input type="text" inputmode="numeric" class="form-control"
+                            <input type="text" inputmode="text" maxlength="255" class="form-control"
                                    id="amount" name="amount"
-                                   placeholder="Enter amount (integer only)"
+                                   placeholder="e.g. 12+12*2 or (16+12)*2"
                                    value="<?= htmlspecialchars($form["amount"]) ?>"
                                    autocomplete="off">
                         </div>
