@@ -110,7 +110,16 @@ require_once("./partials/sidebar.php");
             </span>
             <div>
                 <div class="text-muted small mb-2">Total Balance</div>
-                <div class="balance-amount"><?= peso($totalBalance) ?></div>
+                <div class="balance-value-row">
+                    <div class="balance-amount" data-private-balance
+                         data-privacy-key="wallet-total"
+                         data-balance-value="<?= htmlspecialchars(peso($totalBalance)) ?>"><?= peso($totalBalance) ?></div>
+                    <?php
+                        $privacyToggleScope = "all";
+                        $privacyToggleLabel = "all wallet balances and summaries";
+                    ?>
+                    <?php require("./partials/balance-privacy-toggle.php"); ?>
+                </div>
             </div>
         </div>
         <!-- <button type="button" class="btn btn-primary balance-cta" data-bs-toggle="modal" data-bs-target="#addWalletModal">Add Bank/Wallet</button> -->
@@ -127,8 +136,15 @@ require_once("./partials/sidebar.php");
         <?php foreach($wallets as $wallet): ?>
             <?php
                 $walletId = (int) $wallet["id"];
+                $walletPrivacyGroup = "wallet-" . $walletId;
                 $todaySums = wallet_sums($pdo, $walletId, $userId, $todayStr, $todayStr);
                 $weekSums = wallet_sums($pdo, $walletId, $userId, $weekStart, $weekEnd);
+                $walletSummaryCards = [
+                    ["key" => "today-income", "label" => "Today · Income", "value" => $todaySums["income"], "class" => "stat-income", "privacyLabel" => "today income"],
+                    ["key" => "today-expense", "label" => "Today · Expense", "value" => $todaySums["expense"], "class" => "stat-expense", "privacyLabel" => "today expense"],
+                    ["key" => "week-income", "label" => "This Week · Income", "value" => $weekSums["income"], "class" => "stat-income", "privacyLabel" => "this week income"],
+                    ["key" => "week-expense", "label" => "This Week · Expense", "value" => $weekSums["expense"], "class" => "stat-expense", "privacyLabel" => "this week expense"],
+                ];
             ?>
             <div class="col-12">
                 <section class="card mb-2">
@@ -137,7 +153,18 @@ require_once("./partials/sidebar.php");
                             <div>
                                 <h2 class="h5 mb-2"><?= htmlspecialchars($wallet["name"]) ?></h2>
                                 <div class="tiny text-muted">Current Balance</div>
-                                <div class="h3 mb-0 balance-amount"><?= peso((int) $wallet["balance"]) ?></div>
+                                <div class="balance-value-row wallet-balance-row">
+                                    <div class="h3 mb-0 balance-amount" data-private-balance
+                                         data-privacy-key="<?= $walletPrivacyGroup ?>-balance"
+                                         data-privacy-group="<?= $walletPrivacyGroup ?>"
+                                         data-balance-value="<?= htmlspecialchars(peso((int) $wallet["balance"])) ?>"><?= peso((int) $wallet["balance"]) ?></div>
+                                    <?php
+                                        $privacyToggleScope = "group";
+                                        $privacyToggleGroup = $walletPrivacyGroup;
+                                        $privacyToggleLabel = $wallet["name"] . " wallet amounts";
+                                    ?>
+                                    <?php require("./partials/balance-privacy-toggle.php"); ?>
+                                </div>
                             </div>
                             <div class="d-flex align-items-center gap-2">
                                 <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#editWalletModal"
@@ -148,10 +175,26 @@ require_once("./partials/sidebar.php");
                     </div>
                 </section>
                 <div class="row g-3">
-                    <div class="col-6 col-lg-3"><div class="card p-3"><div class="tiny text-muted">Today · Income</div><div class="stat-income fw-semibold"><?= peso($todaySums["income"]) ?></div></div></div>
-                    <div class="col-6 col-lg-3"><div class="card p-3"><div class="tiny text-muted">Today · Expense</div><div class="stat-expense fw-semibold"><?= peso($todaySums["expense"]) ?></div></div></div>
-                    <div class="col-6 col-lg-3"><div class="card p-3"><div class="tiny text-muted">This Week · Income</div><div class="stat-income fw-semibold"><?= peso($weekSums["income"]) ?></div></div></div>
-                    <div class="col-6 col-lg-3"><div class="card p-3"><div class="tiny text-muted">This Week · Expense</div><div class="stat-expense fw-semibold"><?= peso($weekSums["expense"]) ?></div></div></div>
+                    <?php foreach($walletSummaryCards as $summaryCard): ?>
+                        <?php $summaryKey = $walletPrivacyGroup . "-" . $summaryCard["key"]; ?>
+                        <div class="col-6 col-lg-3">
+                            <div class="card wallet-summary-card p-3">
+                                <div class="d-flex align-items-start justify-content-between gap-2">
+                                    <div class="tiny text-muted"><?= $summaryCard["label"] ?></div>
+                                    <?php
+                                        $privacyToggleScope = "target";
+                                        $privacyToggleTarget = $summaryKey;
+                                        $privacyToggleLabel = $wallet["name"] . " " . $summaryCard["privacyLabel"];
+                                    ?>
+                                    <?php require("./partials/balance-privacy-toggle.php"); ?>
+                                </div>
+                                <div class="<?= $summaryCard["class"] ?> fw-semibold" data-private-balance
+                                     data-privacy-key="<?= $summaryKey ?>"
+                                     data-privacy-group="<?= $walletPrivacyGroup ?>"
+                                     data-balance-value="<?= htmlspecialchars(peso((int) $summaryCard["value"])) ?>"><?= peso((int) $summaryCard["value"]) ?></div>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
                 </div>
             </div>
         <?php endforeach; ?>

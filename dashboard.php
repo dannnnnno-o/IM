@@ -76,7 +76,13 @@ require_once("./partials/sidebar.php");
             </span>
             <div>
                 <div class="text-muted small mb-2">Current Balance</div>
-                <div class="balance-amount"><?= peso($user["balance"]) ?></div>
+                <div class="balance-value-row">
+                    <div class="balance-amount" data-private-balance
+                         data-privacy-key="dashboard-balance"
+                         data-balance-value="<?= htmlspecialchars(peso((int) $user["balance"])) ?>"><?= peso((int) $user["balance"]) ?></div>
+                    <?php $privacyToggleScope = "all"; ?>
+                    <?php require("./partials/balance-privacy-toggle.php"); ?>
+                </div>
                 <a href="banks-wallets.php" class=" small text-decoration-none">View Banks/Wallets</a>
             </div>
         </div>
