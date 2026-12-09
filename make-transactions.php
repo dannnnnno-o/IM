@@ -114,9 +114,9 @@ if($_SERVER["REQUEST_METHOD"] === "POST"){
 
     if(empty($errors) && $amount !== null){
         $comment = $form["comment"] !== "" ? $form["comment"] : null;
-        // create_transaction($pdo, $mode, $amount, $form["category"], $comment, $userId, 0, $walletId);
-        // header("Location: " . app_url("dashboard.php?saved=" . ($mode === "+" ? "income" : "expense")));
-        // exit;
+        create_transaction($pdo, $mode, $amount, $form["category"], $comment, $userId, 0, $walletId);
+        header("Location: " . app_url("dashboard.php?saved=" . ($mode === "+" ? "income" : "expense")));
+        exit;
     }
 }
 
