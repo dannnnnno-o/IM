@@ -10,7 +10,7 @@
      ]
 
    Renders: toggle button-group + the three picker rows (hidden unless
-   active) + year-graph navigation links. Auto-submit + Go fallbacks included. */
+   active). Auto-submit + Go fallbacks included. */
 
 $pickLinkState = $period["state"];
 unset($pickLinkState["view"]);
@@ -24,12 +24,6 @@ $pickViewLabels = [
     "weekly"  => "Weekly",
     "monthly" => "Monthly",
 ];
-
-/* Year navigation targets, only when they exist on that side. */
-$pickPrevYear = $period["yearScope"]["oldest"] - 1;
-$pickNextYear = $period["yearScope"]["oldest"] + 1;
-$pickHasPrev = $pickPrevYear >= $period["yearScope"]["min"];
-$pickHasNext = $period["yearScope"]["oldest"] < $period["yearScope"]["current"];
 ?>
 <div class="btn-group view-toggle" role="group" aria-label="Period">
     <?php if($pickAllowAllTime): ?>
@@ -54,7 +48,6 @@ $pickHasNext = $period["yearScope"]["oldest"] < $period["yearScope"]["current"];
     <input type="date" class="form-control form-control-sm w-auto" id="date" name="date"
            max="<?= htmlspecialchars($pickToday->format("Y-m-d")) ?>"
            value="<?= htmlspecialchars($period["pickedDate"]->format("Y-m-d")) ?>">
-    <button type="submit" class="btn btn-sm btn-outline-secondary">Go</button>
 </form>
 
 <form method="get" action="<?= htmlspecialchars($periodConfig["action"]) ?>" id="weeklyForm"
@@ -73,19 +66,6 @@ $pickHasNext = $period["yearScope"]["oldest"] < $period["yearScope"]["current"];
             </option>
         <?php endforeach; ?>
     </select>
-    <button type="submit" class="btn btn-sm btn-outline-secondary">Go</button>
-    <nav class="btn-group" aria-label="Year visibility">
-        <?php if($pickHasPrev): ?>
-            <a class="btn btn-sm btn-outline-secondary"
-               href="<?= htmlspecialchars($periodConfig["action"] . "?" . http_build_query(array_filter(array_merge(["view" => "weekly", "year" => $pickPrevYear], $pickLinkState, $pickExtra)))) ?>"
-               title="Include <?= $pickPrevYear ?>">&lsaquo; <?= $pickPrevYear ?></a>
-        <?php endif; ?>
-        <?php if($pickHasNext): ?>
-            <a class="btn btn-sm btn-outline-secondary"
-               href="<?= htmlspecialchars($periodConfig["action"] . "?" . http_build_query(array_filter(array_merge(["view" => "weekly", "year" => $pickNextYear], $pickLinkState, $pickExtra)))) ?>"
-               title="Stop at <?= $pickNextYear ?>"><?= $pickNextYear ?> &rsaquo;</a>
-        <?php endif; ?>
-    </nav>
 </form>
 
 <form method="get" action="<?= htmlspecialchars($periodConfig["action"]) ?>" id="monthlyForm"
@@ -104,19 +84,6 @@ $pickHasNext = $period["yearScope"]["oldest"] < $period["yearScope"]["current"];
             </option>
         <?php endforeach; ?>
     </select>
-    <button type="submit" class="btn btn-sm btn-outline-secondary">Go</button>
-    <nav class="btn-group" aria-label="Year visibility">
-        <?php if($pickHasPrev): ?>
-            <a class="btn btn-sm btn-outline-secondary"
-               href="<?= htmlspecialchars($periodConfig["action"] . "?" . http_build_query(array_filter(array_merge(["view" => "monthly", "year" => $pickPrevYear], $pickLinkState, $pickExtra)))) ?>"
-               title="Include <?= $pickPrevYear ?>">&lsaquo; <?= $pickPrevYear ?></a>
-        <?php endif; ?>
-        <?php if($pickHasNext): ?>
-            <a class="btn btn-sm btn-outline-secondary"
-               href="<?= htmlspecialchars($periodConfig["action"] . "?" . http_build_query(array_filter(array_merge(["view" => "monthly", "year" => $pickNextYear], $pickLinkState, $pickExtra)))) ?>"
-               title="Stop at <?= $pickNextYear ?>"><?= $pickNextYear ?> &rsaquo;</a>
-        <?php endif; ?>
-    </nav>
 </form>
 
 <script>

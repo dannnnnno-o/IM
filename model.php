@@ -928,6 +928,7 @@ function get_first_transaction_year(object $pdo){
 
 function week_options(array $yearRange, string $maxMonday){
     $options = [];
+    $seen = [];
 
     foreach($yearRange as $year){
         /* First Monday of the ISO year; guard is a loop-safety net only. */
@@ -940,10 +941,24 @@ function week_options(array $yearRange, string $maxMonday){
             if($monday->format("Y-m-d") <= $maxMonday){
                 $sunday = $cursor->modify("+6 days");
                 $label = $monday->format("M j") . " \u{2013} " . $sunday->format("M j, Y");
-                $options[] = ["value" => $monday->format("Y-m-d"), "label" => $label];
+                $value = $monday->format("Y-m-d");
+                $options[] = ["value" => $value, "label" => $label];
+                $seen[$value] = true;
             }
             $cursor = $cursor->modify("+7 days");
         }
+    }
+
+    /* The in-progress week can start in the previous ISO year (e.g. the
+       Dec 28–Jan 3 week when the earliest allowed year is the new year).
+       Always offer it so "This Week" is also available as an explicit pick. */
+    if(!isset($seen[$maxMonday])){
+        $monday = new DateTimeImmutable($maxMonday);
+        $sunday = $monday->modify("+6 days");
+        $options[] = [
+            "value" => $maxMonday,
+            "label" => $monday->format("M j") . " \u{2013} " . $sunday->format("M j, Y"),
+        ];
     }
 
     /* Latest first. */
@@ -974,7 +989,7 @@ function month_options(array $yearRange, string $maxMonth){
 }
 
 /* Shared Daily/Weekly/Monthly (+ optionally All Time) period parsing used by
-   summary.php and history.php. Reads view/date/week/month/year from the
+   summary.php and history.php. Reads view/date/week/month from the
    request, validates the ACTIVE view's picker against the generated option
    lists, and returns everything both pages need to render the shared
    partial and build their URLs. */
@@ -983,7 +998,10 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
 
     $firstYear = get_first_transaction_year($pdo);
     $todayYear = (int) $today->format("Y");
-    $minYear = min($todayYear - 5, $firstYear ?? $todayYear);
+    /* Picker range: earliest recorded transaction year through the current
+       year. No separate year-visibility state is needed; selecting a week or
+       month from an older year works directly. */
+    $minYear = min($firstYear ?? $todayYear, $todayYear);
     $todayWeekMonday = $today->modify("monday this week")->format("Y-m-d");
     $todayMonth = $today->format("Y-m");
 
@@ -993,19 +1011,7 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
     $viewInput = trim($request["view"] ?? "");
     $view = in_array($viewInput, $allowedViews, true) ? $viewInput : $defaultView;
 
-    /* Year navigation scope: how far back the pickers currently reach.
-       Like `view`, an invalid value silently normalises to the default —
-       it only controls which options are listed, never what data is read. */
-    $yearInput = trim($request["year"] ?? "");
-    $oldestYear = $todayYear;
-    if(preg_match('/^\d{4}$/', $yearInput)){
-        $yearCandidate = (int) $yearInput;
-        if($yearCandidate >= $minYear && $yearCandidate <= $todayYear){
-            $oldestYear = $yearCandidate;
-        }
-    }
-
-    $yearRange = range($oldestYear, $todayYear);
+    $yearRange = range($minYear, $todayYear);
     /* Latest first. */
     $weekOptions = week_options($yearRange, $todayWeekMonday);
     $monthOptions = month_options($yearRange, $todayMonth);
@@ -1088,9 +1094,6 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
     if($monthInput !== "" && in_array($monthInput, array_column($monthOptions, "value"), true)){
         $state["month"] = $monthInput;
     }
-    if($oldestYear !== $todayYear){
-        $state["year"] = (string) $oldestYear;
-    }
 
     return [
         "view" => $view,
@@ -1103,7 +1106,6 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
         "pickedMonth" => $pickedMonth,
         "weekOptions" => $weekOptions,
         "monthOptions" => $monthOptions,
-        "yearScope" => ["min" => $minYear, "oldest" => $oldestYear, "current" => $todayYear],
         "state" => $state,
     ];
 }
