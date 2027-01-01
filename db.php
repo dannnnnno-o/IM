@@ -2,7 +2,7 @@
 
 $host = '127.0.0.1';
 $dbname = 'jbudget';
-$dbusername = 'root';
+$dbusername = 'user';
 $dbpassword = '';
 
 try{
