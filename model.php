@@ -846,7 +846,7 @@ function valid_date(string $value){
     return checkdate((int) $m[2], (int) $m[3], (int) $m[1]);
 }
 
-function get_filtered_transactions(object $pdo, string $mode, string $start, string $end, int $limit, int $offset, bool $goalOnly = false, int $walletId = 0){
+function get_filtered_transactions(object $pdo, string $mode, string $start, string $end, int $limit, int $offset, bool $goalOnly = false, int $walletId = 0, string $category = ""){
     $limit = max(1, (int) $limit);
     $offset = max(0, (int) $offset);
 
@@ -860,6 +860,9 @@ function get_filtered_transactions(object $pdo, string $mode, string $start, str
     }
     if($walletId > 0){
         $where[] = "(t.wallet_id = :wallet_id OR t.transfer_wallet_id = :wallet_id)";
+    }
+    if($category !== ""){
+        $where[] = "t.category = :category";
     }
 
     $sql = "SELECT t.id, t.date, t.category, t.comment, t.mode, t.amount,
@@ -879,12 +882,15 @@ function get_filtered_transactions(object $pdo, string $mode, string $start, str
     if($walletId > 0){
         $statement -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
     }
+    if($category !== ""){
+        $statement -> bindParam(":category", $category);
+    }
     $statement -> execute();
 
     return $statement -> fetchAll(PDO::FETCH_ASSOC);
 }
 
-function count_filtered_transactions(object $pdo, string $mode, string $start, string $end, bool $goalOnly = false, int $walletId = 0){
+function count_filtered_transactions(object $pdo, string $mode, string $start, string $end, bool $goalOnly = false, int $walletId = 0, string $category = ""){
     $where = ["date BETWEEN :start AND :end"];
     if($mode !== ""){
         $where[] = "mode = :mode";
@@ -894,6 +900,9 @@ function count_filtered_transactions(object $pdo, string $mode, string $start, s
     }
     if($walletId > 0){
         $where[] = "(wallet_id = :wallet_id OR transfer_wallet_id = :wallet_id)";
+    }
+    if($category !== ""){
+        $where[] = "category = :category";
     }
 
     $sql = "SELECT COUNT(*) AS total
@@ -909,10 +918,63 @@ function count_filtered_transactions(object $pdo, string $mode, string $start, s
     if($walletId > 0){
         $statement -> bindParam(":wallet_id", $walletId, PDO::PARAM_INT);
     }
+    if($category !== ""){
+        $statement -> bindParam(":category", $category);
+    }
     $statement -> execute();
 
     $result = $statement -> fetch(PDO::FETCH_ASSOC);
     return (int) $result["total"];
+}
+
+/* Categories offered by the History filter for the selected Type. Combines
+   the user's typed category map with categories already present in
+   transactions, so system rows and removed custom categories stay filterable. */
+function get_history_categories(object $pdo, int $userId, string $typeInput, string $mode, bool $goalOnly){
+    $options = [];
+    $seen = [];
+    $add = function(string $name) use (&$options, &$seen){
+        $name = trim($name);
+        if($name === "") return;
+        $key = mb_strtolower($name);
+        if(isset($seen[$key])) return;
+        $seen[$key] = true;
+        $options[] = $name;
+    };
+
+    foreach(category_type_map($pdo, $userId) as $name => $type){
+        $allowed = $typeInput === "all"
+            || ($typeInput === "income" && in_array($type, [CATEGORY_INCOME, CATEGORY_BOTH], true))
+            || ($typeInput === "expense" && in_array($type, [CATEGORY_EXPENSE, CATEGORY_BOTH], true));
+        if($allowed) $add($name);
+    }
+
+    /* System-written categories. Goal Investment can appear in income,
+       expense and goal results depending on the goal action. */
+    if(in_array($typeInput, ["all", "income", "expense", "goal"], true)) $add(GOAL_CATEGORY);
+    if(in_array($typeInput, ["all", "transfer"], true)) $add("Money Transfer");
+    if(in_array($typeInput, ["all", "expense"], true)) $add("Transfer Fee");
+
+    $where = [];
+    if($goalOnly){
+        $where[] = "goal = 1";
+    }
+    elseif($mode !== ""){
+        $where[] = "mode = :mode";
+    }
+    $sql = "SELECT DISTINCT category FROM transactions";
+    if($where) $sql .= " WHERE " . implode(" AND ", $where);
+    $sql .= " ORDER BY category ASC; ";
+
+    $statement = $pdo -> prepare($sql);
+    if(!$goalOnly && $mode !== "") $statement -> bindParam(":mode", $mode);
+    $statement -> execute();
+    foreach($statement -> fetchAll(PDO::FETCH_ASSOC) as $row){
+        $add((string) $row["category"]);
+    }
+
+    usort($options, "strnatcasecmp");
+    return $options;
 }
 
 function get_first_transaction_year(object $pdo){

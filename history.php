@@ -34,6 +34,15 @@ $mode = match($typeInput){
     default => "",
 };
 
+/* Category choices follow the selected Type; an incompatible category from
+   an edited URL is treated as All Categories. */
+$categoryOptions = get_history_categories($pdo, $userId, $typeInput, $mode, $goalOnly);
+$categoryInput = trim($_GET["category"] ?? "");
+if($categoryInput !== "" && !in_array($categoryInput, $categoryOptions, true)){
+    $categoryInput = "";
+}
+$categoryLabel = $categoryInput === "" ? "All Categories" : $categoryInput;
+
 /* Shared Daily/Weekly/Monthly/All-Time period picker (same component as
    Summary). "all" = unbounded, which is History's default view. */
 $period = resolve_period($pdo, $_GET, $today, ["allowAll" => true]);
@@ -48,22 +57,26 @@ if($hasErrors){
     $rows = [];
 }
 else{
-    $total = count_filtered_transactions($pdo, $mode, $period["start"], $period["end"], $goalOnly, $walletId);
+    $total = count_filtered_transactions($pdo, $mode, $period["start"], $period["end"], $goalOnly, $walletId, $categoryInput);
     $totalPages = max(1, (int) ceil($total / $perPage));
 
     $page = (int) ($_GET["page"] ?? 1);
     $page = max(1, min($page, $totalPages));
 
     $offset = ($page - 1) * $perPage;
-    $rows = get_filtered_transactions($pdo, $mode, $period["start"], $period["end"], $perPage, $offset, $goalOnly, $walletId);
+    $rows = get_filtered_transactions($pdo, $mode, $period["start"], $period["end"], $perPage, $offset, $goalOnly, $walletId, $categoryInput);
 }
 
 $countLabel = $typeInput === "all"
     ? $total . " transaction" . ($total === 1 ? "" : "s")
     : $total . " " . $typeInput . " record" . ($total === 1 ? "" : "s");
 
-/* Pagination and picker links carry the full period + type state. */
-$historyBase = array_filter(array_merge($period["state"], ["type" => $typeInput, "wallet" => $walletId > 0 ? (string) $walletId : "all"]));
+/* Pagination and picker links carry the full period + filter state. */
+$historyBase = array_filter(array_merge($period["state"], [
+    "type" => $typeInput,
+    "wallet" => $walletId > 0 ? (string) $walletId : "all",
+    "category" => $categoryInput,
+]));
 
 function history_url(array $overrides, array $base){
     $query = array_merge($base, $overrides);
@@ -74,7 +87,11 @@ $periodConfig = [
     "action" => app_url("history.php"),
     "allowAllTime" => true,
     "allTimeActive" => $period["view"] === "all",
-    "extraHidden" => ["type" => $typeInput, "wallet" => $walletId > 0 ? (string) $walletId : "all"],
+    "extraHidden" => [
+        "type" => $typeInput,
+        "wallet" => $walletId > 0 ? (string) $walletId : "all",
+        "category" => $categoryInput,
+    ],
 ];
 
 require_once("./partials/header.php");
@@ -95,13 +112,14 @@ require_once("./partials/sidebar.php");
             <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3 mb-4">
                 <?php require_once("./partials/period-picker.php"); ?>
 
-                <div class="d-flex align-items-center gap-2">
+                <div class="d-flex flex-wrap align-items-center gap-2">
                 <form method="get" action="<?= htmlspecialchars(app_url("history.php")) ?>" id="walletForm" class="d-flex align-items-center gap-2">
                     <input type="hidden" name="view" value="<?= htmlspecialchars($period["state"]["view"]) ?>">
                     <?php foreach(array_filter(array_diff_key($period["state"], ["view" => true])) as $stateName => $stateValue): ?>
                         <input type="hidden" name="<?= htmlspecialchars($stateName) ?>" value="<?= htmlspecialchars($stateValue) ?>">
                     <?php endforeach; ?>
                     <input type="hidden" name="type" value="<?= htmlspecialchars($typeInput) ?>">
+                    <input type="hidden" name="category" value="<?= htmlspecialchars($categoryInput) ?>">
                     <label class="form-label mb-0 me-1" for="wallet">Bank/Wallet</label>
                     <select class="form-select form-select-sm w-auto" id="wallet" name="wallet">
                         <option value="all" <?= $walletId === 0 ? "selected" : "" ?>>All</option>
@@ -118,6 +136,7 @@ require_once("./partials/sidebar.php");
                         <input type="hidden" name="<?= htmlspecialchars($stateName) ?>" value="<?= htmlspecialchars($stateValue) ?>">
                     <?php endforeach; ?>
                     <input type="hidden" name="wallet" value="<?= $walletId > 0 ? (int) $walletId : "all" ?>">
+                    <input type="hidden" name="category" value="<?= htmlspecialchars($categoryInput) ?>">
                     <label class="form-label mb-0 me-1" for="type">Type</label>
                     <select class="form-select form-select-sm w-auto" id="type" name="type">
                         <option value="all"     <?= $typeInput === "all"     ? "selected" : "" ?>>All Types</option>
@@ -126,6 +145,40 @@ require_once("./partials/sidebar.php");
                         <option value="goal" <?= $typeInput === "goal" ? "selected" : "" ?>>Goal</option>
                         <option value="transfer" <?= $typeInput === "transfer" ? "selected" : "" ?>>Transfer</option>
                     </select>
+                </form>
+                <form method="get" action="<?= htmlspecialchars(app_url("history.php")) ?>" id="categoryForm" class="d-flex align-items-center gap-2">
+                    <input type="hidden" name="view" value="<?= htmlspecialchars($period["state"]["view"]) ?>">
+                    <?php foreach(array_filter(array_diff_key($period["state"], ["view" => true])) as $stateName => $stateValue): ?>
+                        <input type="hidden" name="<?= htmlspecialchars($stateName) ?>" value="<?= htmlspecialchars($stateValue) ?>">
+                    <?php endforeach; ?>
+                    <input type="hidden" name="type" value="<?= htmlspecialchars($typeInput) ?>">
+                    <input type="hidden" name="wallet" value="<?= $walletId > 0 ? (int) $walletId : "all" ?>">
+                    <label class="form-label mb-0 me-1" id="categoryLabel">Category</label>
+                    <div class="dropdown">
+                        <input type="hidden" name="category" id="categoryInput" value="<?= htmlspecialchars($categoryInput) ?>">
+                        <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle"
+                                id="categoryButton" data-bs-toggle="dropdown" aria-expanded="false"
+                                aria-labelledby="categoryLabel categoryButton">
+                            <span id="categoryButtonText"><?= htmlspecialchars($categoryLabel) ?></span>
+                        </button>
+                        <div class="dropdown-menu p-0" aria-labelledby="categoryButton">
+                            <div id="categoryOptions">
+                                <button type="button" class="dropdown-item" data-category="">All Categories</button>
+                                <?php foreach($categoryOptions as $categoryOption): ?>
+                                    <button type="button" class="dropdown-item" data-category="<?= htmlspecialchars($categoryOption) ?>">
+                                        <?= htmlspecialchars($categoryOption) ?>
+                                    </button>
+                                <?php endforeach; ?>
+                            </div>
+                            <div class="dropdown-divider m-0"></div>
+                            <div class="d-flex align-items-center justify-content-between gap-2 px-2 py-1"
+                                 id="categoryPager" hidden>
+                                <button type="button" class="btn btn-sm btn-link p-0" id="categoryPrev">Prev</button>
+                                <span class="small text-muted text-nowrap" id="categoryPageInfo"></span>
+                                <button type="button" class="btn btn-sm btn-link p-0" id="categoryNext">Next</button>
+                            </div>
+                        </div>
+                    </div>
                 </form>
                 </div>
             </div>
@@ -227,6 +280,8 @@ require_once("./partials/sidebar.php");
         var type = document.getElementById("type");
         if(type){
             type.addEventListener("change", function(){
+                var categoryField = document.getElementById("categoryInput");
+                if(categoryField) categoryField.value = "";
                 form.submit();
             });
         }
@@ -240,6 +295,83 @@ require_once("./partials/sidebar.php");
                 walletForm.submit();
             });
         }
+    }
+
+    var categoryForm = document.getElementById("categoryForm");
+    var categoryInput = document.getElementById("categoryInput");
+    if(categoryForm && categoryInput){
+        var categoryButton = document.getElementById("categoryButton");
+        var categoryItems = Array.prototype.slice.call(
+            document.querySelectorAll("#categoryOptions [data-category]")
+        );
+        var categoryPager = document.getElementById("categoryPager");
+        var categoryPrev = document.getElementById("categoryPrev");
+        var categoryNext = document.getElementById("categoryNext");
+        var categoryPageInfo = document.getElementById("categoryPageInfo");
+        var categoryPageSize = 10;
+        var categoryPage = 0;
+
+        var renderCategoryPage = function(){
+            var totalPages = Math.max(1, Math.ceil(categoryItems.length / categoryPageSize));
+            categoryPage = Math.max(0, Math.min(categoryPage, totalPages - 1));
+
+            categoryItems.forEach(function(item, index){
+                var visible = index >= categoryPage * categoryPageSize
+                    && index < (categoryPage + 1) * categoryPageSize;
+                item.hidden = !visible;
+                item.style.display = visible ? "" : "none";
+
+                var selected = item.getAttribute("data-category") === categoryInput.value;
+                item.classList.toggle("active", selected);
+                if(selected){
+                    item.setAttribute("aria-current", "true");
+                }
+                else{
+                    item.removeAttribute("aria-current");
+                }
+            });
+
+            if(categoryPager) categoryPager.hidden = totalPages <= 1;
+            if(categoryPageInfo) categoryPageInfo.textContent = "Page " + (categoryPage + 1) + " of " + totalPages;
+            if(categoryPrev) categoryPrev.disabled = categoryPage === 0;
+            if(categoryNext) categoryNext.disabled = categoryPage >= totalPages - 1;
+        };
+
+        categoryItems.forEach(function(item){
+            item.addEventListener("click", function(){
+                categoryInput.value = item.getAttribute("data-category") || "";
+                categoryForm.submit();
+            });
+        });
+
+        if(categoryPrev){
+            categoryPrev.addEventListener("click", function(event){
+                event.stopPropagation();
+                categoryPage--;
+                renderCategoryPage();
+            });
+        }
+        if(categoryNext){
+            categoryNext.addEventListener("click", function(event){
+                event.stopPropagation();
+                categoryPage++;
+                renderCategoryPage();
+            });
+        }
+        if(categoryButton){
+            categoryButton.addEventListener("show.bs.dropdown", function(){
+                var selectedIndex = 0;
+                categoryItems.forEach(function(item, index){
+                    if(item.getAttribute("data-category") === categoryInput.value){
+                        selectedIndex = index;
+                    }
+                });
+                categoryPage = Math.floor(selectedIndex / categoryPageSize);
+                renderCategoryPage();
+            });
+        }
+
+        renderCategoryPage();
     }
 
     document.querySelectorAll(".comment-toggle").forEach(function(toggle){
