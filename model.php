@@ -988,10 +988,21 @@ function month_options(array $yearRange, string $maxMonth){
     return array_reverse($options);
 }
 
-/* Shared Daily/Weekly/Monthly (+ optionally All Time) period parsing used by
-   summary.php and history.php. Reads view/date/week/month from the
-   request, validates the ACTIVE view's picker against the generated option
-   lists, and returns everything both pages need to render the shared
+function year_options(array $yearRange){
+    $options = [];
+
+    foreach(array_reverse($yearRange) as $year){
+        $value = sprintf("%04d", $year);
+        $options[] = ["value" => $value, "label" => $value];
+    }
+
+    return $options;
+}
+
+/* Shared Daily/Weekly/Monthly/Yearly (+ optionally All Time) period parsing
+   used by summary.php and history.php. Reads view/date/week/month/year from
+   the request, validates the ACTIVE view's picker against the generated
+   option lists, and returns everything both pages need to render the shared
    partial and build their URLs. */
 function resolve_period(object $pdo, array $request, DateTimeImmutable $today, array $options){
     $allowAll = !empty($options["allowAll"]);
@@ -1005,7 +1016,7 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
     $todayWeekMonday = $today->modify("monday this week")->format("Y-m-d");
     $todayMonth = $today->format("Y-m");
 
-    $allowedViews = $allowAll ? ["all", "daily", "weekly", "monthly"] : ["daily", "weekly", "monthly"];
+    $allowedViews = $allowAll ? ["all", "daily", "weekly", "monthly", "yearly"] : ["daily", "weekly", "monthly", "yearly"];
     $defaultView = $allowAll ? "all" : "daily";
 
     $viewInput = trim($request["view"] ?? "");
@@ -1015,6 +1026,7 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
     /* Latest first. */
     $weekOptions = week_options($yearRange, $todayWeekMonday);
     $monthOptions = month_options($yearRange, $todayMonth);
+    $yearOptions = year_options($yearRange);
 
     $errors = [];
 
@@ -1027,6 +1039,7 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
     $dateInput = trim($request["date"] ?? "");
     $weekInput = trim($request["week"] ?? "");
     $monthInput = trim($request["month"] ?? "");
+    $yearInput = trim($request["year"] ?? "");
 
     if($view === "all"){
         $start = "1000-01-01";
@@ -1064,6 +1077,22 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
         [$start, $end] = week_range($pickedWeek);
         $rangeLabel = $pickedWeek->format("M j") . " \u{2013} " . $pickedWeek->modify("+6 days")->format("M j, Y");
     }
+    elseif($view === "yearly"){
+        if($yearInput === ""){
+            $pickedYearNumber = $todayYear;
+        }
+        elseif(in_array($yearInput, array_column($yearOptions, "value"), true)){
+            $pickedYearNumber = (int) $yearInput;
+        }
+        else{
+            $errors[] = "The year is not an available year.";
+            $pickedYearNumber = $todayYear;
+        }
+
+        $start = sprintf("%04d-01-01", $pickedYearNumber);
+        $end = sprintf("%04d-12-31", $pickedYearNumber);
+        $rangeLabel = sprintf("%04d", $pickedYearNumber);
+    }
     else{
         if($monthInput === ""){
             $pickedMonth = null; /* "This Month" */
@@ -1094,6 +1123,9 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
     if($monthInput !== "" && in_array($monthInput, array_column($monthOptions, "value"), true)){
         $state["month"] = $monthInput;
     }
+    if($yearInput !== "" && in_array($yearInput, array_column($yearOptions, "value"), true)){
+        $state["year"] = $yearInput;
+    }
 
     return [
         "view" => $view,
@@ -1106,6 +1138,7 @@ function resolve_period(object $pdo, array $request, DateTimeImmutable $today, a
         "pickedMonth" => $pickedMonth,
         "weekOptions" => $weekOptions,
         "monthOptions" => $monthOptions,
+        "yearOptions" => $yearOptions,
         "state" => $state,
     ];
 }

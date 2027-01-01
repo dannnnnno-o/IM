@@ -1,5 +1,5 @@
 <?php
-/* Shared period picker (Daily/Weekly/Monthly + optional All Time).
+/* Shared period picker (Daily/Weekly/Monthly/Yearly + optional All Time).
    Expects in scope:
      $period        — return of resolve_period() from model.php
      $periodConfig  — [
@@ -9,8 +9,8 @@
          "extraHidden"  => assoc of hidden inputs each form carries (e.g. type),
      ]
 
-   Renders: toggle button-group + the three picker rows (hidden unless
-   active). Auto-submit + Go fallbacks included. */
+   Renders: toggle button-group + the four picker rows (hidden unless
+   active). Auto-submit is included. */
 
 $pickLinkState = $period["state"];
 unset($pickLinkState["view"]);
@@ -23,6 +23,7 @@ $pickViewLabels = [
     "daily"   => "Daily",
     "weekly"  => "Weekly",
     "monthly" => "Monthly",
+    "yearly"  => "Yearly",
 ];
 ?>
 <div class="btn-group view-toggle" role="group" aria-label="Period">
@@ -86,9 +87,27 @@ $pickViewLabels = [
     </select>
 </form>
 
+<form method="get" action="<?= htmlspecialchars($periodConfig["action"]) ?>" id="yearlyForm"
+      class="d-flex flex-wrap align-items-center gap-2 <?= $pickActiveView === "yearly" ? "" : "d-none" ?>">
+    <input type="hidden" name="view" value="yearly">
+    <?php foreach($pickExtra as $pickName => $pickValue): ?>
+        <input type="hidden" name="<?= htmlspecialchars($pickName) ?>" value="<?= htmlspecialchars($pickValue) ?>">
+    <?php endforeach; ?>
+    <label class="form-label mb-0 me-1" for="year">Year</label>
+    <select class="form-select form-select-sm w-auto" id="year" name="year">
+        <option value="">This Year</option>
+        <?php foreach($period["yearOptions"] as $pickOption): ?>
+            <option value="<?= htmlspecialchars($pickOption["value"]) ?>"
+                <?= ($pickLinkState["year"] ?? "") === $pickOption["value"] ? "selected" : "" ?>>
+                <?= htmlspecialchars($pickOption["label"]) ?>
+            </option>
+        <?php endforeach; ?>
+    </select>
+</form>
+
 <script>
 (function(){
-    ["dailyForm", "weeklyForm", "monthlyForm"].forEach(function(formId){
+    ["dailyForm", "weeklyForm", "monthlyForm", "yearlyForm"].forEach(function(formId){
         var form = document.getElementById(formId);
         if(!form) return;
 
