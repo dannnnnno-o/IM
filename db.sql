@@ -177,6 +177,7 @@ CREATE TABLE `users` (
   `username` varchar(50) NOT NULL,
   `categories` varchar(2500) DEFAULT NULL,
   `category_overrides` varchar(2500) NOT NULL DEFAULT '{}',
+  `excluded_categories` varchar(1000) NOT NULL DEFAULT '[]',
   `skip_rename_confirm` tinyint(1) NOT NULL DEFAULT 0,
   `skip_remove_confirm` tinyint(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`)
@@ -191,7 +192,7 @@ SET @OLD_AUTOCOMMIT=@@AUTOCOMMIT, @@AUTOCOMMIT=0;
 LOCK TABLES `users` WRITE;
 /*!40000 ALTER TABLE `users` DISABLE KEYS */;
 INSERT INTO `users` VALUES
-(1,0,'','[]','{}',0,0);
+(1,0,'','[]','{}','[]',0,0);
 /*!40000 ALTER TABLE `users` ENABLE KEYS */;
 UNLOCK TABLES;
 COMMIT;

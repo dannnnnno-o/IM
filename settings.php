@@ -59,7 +59,9 @@ $hasCustomCategories = count($customCategories) > 0;
 /* The whole pickable map (predefined + customs, Goal Investment excluded)
    drives the section table; read-only by default, Edit toggles ON. Types
    that came from overrides or customs are already merged in here. */
-$managedCategories = category_type_map($pdo, $userId);
+$managedCategories = category_type_map($pdo, $userId, true);
+$excludedCategories = get_excluded_categories($pdo, $userId);
+$excludedCategoryLookup = array_fill_keys($excludedCategories, true);
 $predefinedCategories = [];
 $userCategories = [];
 foreach($managedCategories as $name => $type){
@@ -68,6 +70,15 @@ foreach($managedCategories as $name => $type){
     }
     else{
         $userCategories[$name] = $type;
+    }
+}
+
+$categoryOverrides = get_category_overrides($pdo, $userId);
+$hasCategoryDefaultChanges = !empty($excludedCategories);
+foreach($categoryOverrides as $name => $type){
+    if(isset(PREDEFINED_PICKABLE_CATEGORIES[$name])
+       && PREDEFINED_PICKABLE_CATEGORIES[$name] !== $type){
+        $hasCategoryDefaultChanges = true;
     }
 }
 
@@ -186,16 +197,20 @@ require_once("./partials/sidebar.php");
          button is the single gate INTO editing and never toggles OFF
          (Cancel / Save Changes own the exit). Type checkboxes stage and
          apply via Save Changes; rename/remove act immediately through
-         their modals. Predefined rows: type editable, name/deletion not
-         (dimmed actions + hover tooltip). Goal Investment is absent by
-         design (system label). -->
+         their modals. Predefined rows: type editable and excludable, name
+         not (rename remains disabled). Excluded built-ins stay listed with
+         a badge and are restored by Reset Default Categories. Goal
+         Investment is absent by design (system label). -->
     <section class="card mb-4" id="manage-categories"
              data-skip-rename="<?= $skipRenameConfirm ? "1" : "0" ?>"
              data-skip-remove="<?= $skipRemoveConfirm ? "1" : "0" ?>">
         <div class="card-body">
             <div class="d-flex align-items-center justify-content-between mb-3">
                 <h2 class="h5 mb-0">Manage Categories</h2>
-                <div class="d-flex align-items-center gap-3">
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <button type="button" class="btn btn-outline-secondary" id="mcResetDefaultsBtn"
+                            data-bs-toggle="modal" data-bs-target="#resetDefaultsModal"
+                            <?= $hasCategoryDefaultChanges ? "" : "disabled" ?>>Reset Default Categories</button>
                     <button type="button" class="btn btn-primary" id="mcAddCategoryBtn"
                             data-bs-toggle="modal" data-bs-target="#addCategoryModal">+ Add Category</button>
                     <button type="button" class="btn btn-outline-primary" id="mcEditBtn">Edit</button>
@@ -230,10 +245,17 @@ require_once("./partials/sidebar.php");
                                 <?php foreach($categoryGroup as $mcName => $mcType):
                                     $mcIncome = $mcType === CATEGORY_INCOME || $mcType === CATEGORY_BOTH;
                                     $mcExpense = $mcType === CATEGORY_EXPENSE || $mcType === CATEGORY_BOTH;
+                                    $mcExcluded = !$mcCustom && isset($excludedCategoryLookup[$mcName]);
                                 ?>
                                 <tr data-category="<?= htmlspecialchars($mcName) ?>"
-                                    data-custom="<?= $mcCustom ? "1" : "0" ?>">
-                                    <td class="mc-name"><?= htmlspecialchars($mcName) ?></td>
+                                    data-custom="<?= $mcCustom ? "1" : "0" ?>"
+                                    data-excluded="<?= $mcExcluded ? "1" : "0" ?>">
+                                    <td class="mc-name">
+                                        <?= htmlspecialchars($mcName) ?>
+                                        <?php if($mcExcluded): ?>
+                                            <span class="badge text-bg-secondary ms-1">Excluded</span>
+                                        <?php endif; ?>
+                                    </td>
                                     <td class="text-center">
                                         <input class="form-check-input mc-type" type="checkbox"
                                                data-kind="income" <?= $mcIncome ? "checked" : "" ?> disabled>
@@ -255,16 +277,17 @@ require_once("./partials/sidebar.php");
                                         <?php else: ?>
                                             <span class="d-inline-block"
                                                   data-bs-toggle="tooltip" data-bs-placement="top"
-                                                  title="Built-in categories can't be renamed or removed.">
+                                                  title="Built-in categories can't be renamed.">
                                                 <button type="button" class="mc-icon-btn" disabled
                                                         aria-label="Rename category">
                                                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5.2 2.6a.5.5 0 0 1-.63-.63l2.6-5.2a.5.5 0 0 1 .11-.168l10-10zM11.207 2.791l1.585 1.585 1.086-1.086-1.586-1.585-1.085 1.086zm1.985 2.798-2.553-2.553L4 9.586V12h2.414L13.192 5.589z"/></svg>
                                                 </button>
-                                                <button type="button" class="mc-icon-btn" disabled
-                                                        aria-label="Remove category">
-                                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"/><path d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z"/></svg>
-                                                </button>
                                             </span>
+                                            <button type="button" class="mc-icon-btn mc-remove text-danger" disabled
+                                                    aria-label="Exclude category"
+                                                    title="<?= $mcExcluded ? "Already excluded" : "Exclude category" ?>">
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"/><path d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z"/></svg>
+                                            </button>
                                         <?php endif; ?>
                                     </td>
                                 </tr>
@@ -514,6 +537,10 @@ require_once("./partials/sidebar.php");
                         transactions. Any past transactions will be left untouched,
                         and will retain this category.
                     </p>
+                    <p class="mb-2 d-none" id="removeBuiltinNote">
+                        This built-in category can be restored anytime with
+                        Reset Default Categories.
+                    </p>
                     <p class="mb-2">
                         Are you sure you want to remove
                         "<strong id="removeLabel"></strong>"?
@@ -526,6 +553,32 @@ require_once("./partials/sidebar.php");
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-danger" id="removeProceed">Remove</button>
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="resetDefaultsModal" tabindex="-1" aria-labelledby="resetDefaultsLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title h5" id="resetDefaultsLabel">Reset Default Categories</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-2">
+                        This restores every built-in category to its default type
+                        and makes all built-in categories available again.
+                    </p>
+                    <p class="mb-2">
+                        Your custom categories and all transaction history will be
+                        left untouched.
+                    </p>
+                    <div class="alert alert-danger py-2 mb-0 d-none" id="resetDefaultsError" role="alert"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-primary" id="resetDefaultsProceed">Reset Defaults</button>
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
                 </div>
             </div>
@@ -563,6 +616,8 @@ require_once("./partials/sidebar.php");
         var section   = document.getElementById("manage-categories");
         var editBtn   = document.getElementById("mcEditBtn");
         var addBtn    = document.getElementById("mcAddCategoryBtn");
+        var resetBtn  = document.getElementById("mcResetDefaultsBtn");
+        var resetBtnInitiallyEnabled = !!(resetBtn && !resetBtn.disabled);
         var saveBtn   = document.getElementById("mcSave");
         var cancelBtn = document.getElementById("mcCancel");
         var editRow   = document.getElementById("mcEditActions");
@@ -596,7 +651,7 @@ require_once("./partials/sidebar.php");
             editing = true;
 
             staged = [];
-            table.querySelectorAll("tbody tr").forEach(function(row){
+            table.querySelectorAll("tbody tr:not([data-excluded='1'])").forEach(function(row){
                 staged.push({
                     row: row,
                     income: row.querySelector(".mc-type[data-kind='income']").checked,
@@ -604,15 +659,20 @@ require_once("./partials/sidebar.php");
                 });
             });
 
-            table.querySelectorAll(".mc-type").forEach(function(box){
+            table.querySelectorAll("tr:not([data-excluded='1']) .mc-type").forEach(function(box){
                 box.disabled = false;
             });
-            table.querySelectorAll("tr[data-custom='1'] .mc-rename, tr[data-custom='1'] .mc-remove")
-                .forEach(function(btn){ btn.disabled = false; });
+            table.querySelectorAll("tr[data-custom='1'] .mc-rename").forEach(function(btn){
+                btn.disabled = false;
+            });
+            table.querySelectorAll("tr:not([data-excluded='1']) .mc-remove").forEach(function(btn){
+                btn.disabled = false;
+            });
 
             editRow.classList.remove("d-none");
             editBtn.disabled = true;
             if(addBtn){ addBtn.disabled = true; }
+            if(resetBtn){ resetBtn.disabled = true; }
             hideTypeError();
         });
 
@@ -636,6 +696,7 @@ require_once("./partials/sidebar.php");
             editRow.classList.add("d-none");
             editBtn.disabled = false;
             if(addBtn){ addBtn.disabled = false; }
+            if(resetBtn){ resetBtn.disabled = !resetBtnInitiallyEnabled; }
             hideTypeError();
         };
 
@@ -646,7 +707,7 @@ require_once("./partials/sidebar.php");
         saveBtn.addEventListener("click", function(){
             var types = {};
             var blank = false;
-            table.querySelectorAll("tbody tr").forEach(function(row){
+            table.querySelectorAll("tbody tr:not([data-excluded='1'])").forEach(function(row){
                 var type = rowType(row);
                 if(type === ""){
                     blank = true;
@@ -677,6 +738,7 @@ require_once("./partials/sidebar.php");
                         showTypeError((result.data && result.data.error) || "Could not save the changes.");
                         return;
                     }
+                    resetBtnInitiallyEnabled = true;
                     leaveEdit(false);
                 })
                 .catch(function(){
@@ -702,6 +764,9 @@ require_once("./partials/sidebar.php");
         var renameProceed  = document.getElementById("renameProceed");
         var renameBack     = document.getElementById("renameBack");
         var currentRename  = "";
+        var currentRemoveName = "";
+        var currentRemoveAction = "remove";
+        var currentRemoveRow = null;
 
         renameInput.addEventListener("input", function(){
             renameCount.textContent = Array.from(renameInput.value).length;
@@ -724,12 +789,19 @@ require_once("./partials/sidebar.php");
                 bootstrap.Modal.getOrCreateInstance(renameModalEl).show();
             }
             else{
+                currentRemoveName = name;
+                currentRemoveRow = row;
+                currentRemoveAction = row.getAttribute("data-custom") === "1" ? "remove" : "exclude_default";
                 document.getElementById("removeLabel").textContent = name;
+                var builtinNote = document.getElementById("removeBuiltinNote");
+                if(builtinNote){
+                    builtinNote.classList.toggle("d-none", currentRemoveAction !== "exclude_default");
+                }
                 removeError.classList.add("d-none");
 
                 /* Skip flag set: no confirm modal — trash IS the execution. */
                 if(section.getAttribute("data-skip-remove") === "1"){
-                    performRemove(name, false);
+                    performRemove(name, currentRemoveAction, false);
                     return;
                 }
 
@@ -851,21 +923,45 @@ require_once("./partials/sidebar.php");
         var removeSkip      = document.getElementById("removeSkipCheck");
         var removeProceed   = document.getElementById("removeProceed");
 
-        var applyRemoveSuccess = function(flagWasChecked){
+        var applyRemoveSuccess = function(action, flagWasChecked, row){
             var modal = bootstrap.Modal.getInstance(removeModalEl);
             if(modal){ modal.hide(); }
 
             if(flagWasChecked){
                 section.setAttribute("data-skip-remove", "1");
             }
-            window.location.reload();
+            removeSkip.checked = false;
+
+            /* Apply the result in place so editing stays active until the
+               user explicitly chooses Save Changes or Cancel. */
+            if(action === "remove"){
+                if(row){ row.remove(); }
+            }
+            else if(action === "exclude_default" && row){
+                row.setAttribute("data-excluded", "1");
+                if(!row.querySelector(".mc-name .badge")){
+                    var badge = document.createElement("span");
+                    badge.className = "badge text-bg-secondary ms-1";
+                    badge.textContent = "Excluded";
+                    row.querySelector(".mc-name").appendChild(badge);
+                }
+                row.querySelectorAll(".mc-type").forEach(function(box){
+                    box.disabled = true;
+                });
+                var removeButton = row.querySelector(".mc-remove");
+                if(removeButton){
+                    removeButton.disabled = true;
+                    removeButton.title = "Already excluded";
+                }
+                resetBtnInitiallyEnabled = true;
+            }
         };
 
-        var performRemove = function(name, flagWasChecked){
+        var performRemove = function(name, action, flagWasChecked){
             removeProceed.disabled = true;
 
             var payload = new FormData();
-            payload.append("action", "remove");
+            payload.append("action", action);
             payload.append("name", name);
             if(flagWasChecked){
                 payload.append("skip_confirm", "1");
@@ -879,7 +975,7 @@ require_once("./partials/sidebar.php");
                         bootstrap.Modal.getOrCreateInstance(removeModalEl).show();
                         return;
                     }
-                    applyRemoveSuccess(flagWasChecked);
+                    applyRemoveSuccess(action, flagWasChecked, currentRemoveRow);
                 })
                 .catch(function(){
                     removeError.textContent = "Could not reach the server. Try again.";
@@ -892,8 +988,42 @@ require_once("./partials/sidebar.php");
         };
 
         removeProceed.addEventListener("click", function(){
-            performRemove(document.getElementById("removeLabel").textContent, removeSkip.checked);
+            performRemove(currentRemoveName, currentRemoveAction, removeSkip.checked);
         });
+
+        /* ---- Reset default categories ---- */
+
+        var resetModalEl = document.getElementById("resetDefaultsModal");
+        var resetError = document.getElementById("resetDefaultsError");
+        var resetProceed = document.getElementById("resetDefaultsProceed");
+        if(resetModalEl && resetError && resetProceed){
+            resetProceed.addEventListener("click", function(){
+                resetProceed.disabled = true;
+                resetError.classList.add("d-none");
+
+                var payload = new FormData();
+                payload.append("action", "reset_defaults");
+
+                postCategoryAction(payload)
+                    .then(function(data){
+                        if(!data || data.ok !== true){
+                            resetError.textContent = (data && data.error) || "Could not reset the default categories.";
+                            resetError.classList.remove("d-none");
+                            return;
+                        }
+                        var modal = bootstrap.Modal.getInstance(resetModalEl);
+                        if(modal){ modal.hide(); }
+                        window.location.reload();
+                    })
+                    .catch(function(){
+                        resetError.textContent = "Could not reach the server. Try again.";
+                        resetError.classList.remove("d-none");
+                    })
+                    .finally(function(){
+                        resetProceed.disabled = false;
+                    });
+            });
+        }
     })();
     </script>
 

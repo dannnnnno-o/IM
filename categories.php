@@ -23,8 +23,8 @@ $action = trim((string) ($_POST["action"] ?? "add"));
    skip_confirm=1 on the same POST that performs the action — the user did
    see and accept the confirm, so the flag persists even if the action
    itself then fails validation. */
-if(isset($_POST["skip_confirm"]) && in_array($action, ["rename", "remove"], true)){
-    set_confirmation_skip($pdo, $userId, $action);
+if(isset($_POST["skip_confirm"]) && in_array($action, ["rename", "remove", "exclude_default"], true)){
+    set_confirmation_skip($pdo, $userId, $action === "exclude_default" ? "remove" : $action);
 }
 
 $result = match($action){
@@ -35,6 +35,8 @@ $result = match($action){
         (string) ($_POST["name"] ?? "")
     ),
     "remove" => remove_custom_category($pdo, $userId, (string) ($_POST["name"] ?? "")),
+    "exclude_default" => exclude_predefined_category($pdo, $userId, (string) ($_POST["name"] ?? "")),
+    "reset_defaults" => reset_default_categories($pdo, $userId),
     "save_types" => (function() use ($pdo, $userId){
         $types = json_decode((string) ($_POST["types"] ?? ""), true);
         if(!is_array($types)){

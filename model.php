@@ -269,12 +269,44 @@ function get_category_overrides(object $pdo, int $userId){
     return $clean;
 }
 
+/* Built-in pickable categories hidden from future transactions. Stored as
+   a JSON list of canonical names in users.excluded_categories; unknown
+   names are ignored on read. */
+function get_excluded_categories(object $pdo, int $userId){
+    $sql = "SELECT excluded_categories FROM users WHERE id = :id; ";
+
+    $statement = $pdo -> prepare($sql);
+    $statement -> bindParam(":id", $userId, PDO::PARAM_INT);
+    $statement -> execute();
+
+    $row = $statement -> fetch(PDO::FETCH_ASSOC);
+    $raw = (string) ($row["excluded_categories"] ?? "[]");
+    $decoded = json_decode($raw, true);
+    if(!is_array($decoded)){
+        return [];
+    }
+
+    $excluded = [];
+    foreach(PREDEFINED_PICKABLE_CATEGORIES as $name => $type){
+        foreach($decoded as $value){
+            if(is_string($value) && mb_strtolower($value) === mb_strtolower($name)){
+                $excluded[] = $name;
+                break;
+            }
+        }
+    }
+
+    return array_values(array_unique($excluded));
+}
+
 /* Every category pickable on Make Transaction with its allowed modes:
    const map, then per-user predefined overrides, then custom rows.
    Goal Investment is not in the map by design (not pickable); customs
    override on exact case — duplicates are impossible because
-   save_custom_category rejects case-insensitive collisions. */
-function category_type_map(object $pdo, int $userId){
+   save_custom_category rejects case-insensitive collisions.
+   $includeExcluded is for the management screen so hidden built-ins can
+   still be listed with their type state. */
+function category_type_map(object $pdo, int $userId, bool $includeExcluded = false){
     $map = PREDEFINED_PICKABLE_CATEGORIES;
 
     foreach(get_category_overrides($pdo, $userId) as $name => $type){
@@ -288,6 +320,12 @@ function category_type_map(object $pdo, int $userId){
 
     foreach(get_custom_category_rows($pdo, $userId) as $row){
         $map[$row["name"]] = $row["type"];
+    }
+
+    if(!$includeExcluded){
+        foreach(get_excluded_categories($pdo, $userId) as $name){
+            unset($map[$name]);
+        }
     }
 
     return $map;
@@ -490,7 +528,14 @@ function rename_custom_category(object $pdo, int $userId, string $old, string $n
 function remove_custom_category(object $pdo, int $userId, string $name){
     $name = trim($name);
 
-    if(!category_name_taken($pdo, $userId, $name)){
+    $isCustom = false;
+    foreach(get_custom_category_rows($pdo, $userId) as $row){
+        if(mb_strtolower($row["name"]) === mb_strtolower($name)){
+            $isCustom = true;
+            break;
+        }
+    }
+    if(!$isCustom){
         return ["ok" => false, "error" => "Choose a valid category."];
     }
 
@@ -506,6 +551,50 @@ function remove_custom_category(object $pdo, int $userId, string $name){
     $sql = "UPDATE users SET categories = :categories WHERE id = :id; ";
     $statement = $pdo -> prepare($sql);
     $statement -> bindParam(":categories", $encoded);
+    $statement -> bindParam(":id", $userId, PDO::PARAM_INT);
+    $statement -> execute();
+
+    return ["ok" => true, "error" => null];
+}
+
+/* Hide a built-in category from future transactions. Past transactions
+   keep the stored name; reset_default_categories() restores all built-ins. */
+function exclude_predefined_category(object $pdo, int $userId, string $name){
+    $name = trim($name);
+    $canonical = null;
+    foreach(array_keys(PREDEFINED_PICKABLE_CATEGORIES) as $known){
+        if(mb_strtolower($known) === mb_strtolower($name)){
+            $canonical = $known;
+            break;
+        }
+    }
+    if($canonical === null){
+        return ["ok" => false, "error" => "Choose a valid built-in category."];
+    }
+
+    $excluded = get_excluded_categories($pdo, $userId);
+    if(!in_array($canonical, $excluded, true)){
+        $excluded[] = $canonical;
+    }
+    $encoded = json_encode($excluded, JSON_UNESCAPED_UNICODE);
+    if($encoded === false || strlen($encoded) > 1000){
+        return ["ok" => false, "error" => "Category list would exceed its storage limit."];
+    }
+
+    $sql = "UPDATE users SET excluded_categories = :excluded WHERE id = :id; ";
+    $statement = $pdo -> prepare($sql);
+    $statement -> bindParam(":excluded", $encoded);
+    $statement -> bindParam(":id", $userId, PDO::PARAM_INT);
+    $statement -> execute();
+
+    return ["ok" => true, "error" => null];
+}
+
+/* Restore every built-in category and its default type. User-added
+   categories, transactions and history are deliberately left untouched. */
+function reset_default_categories(object $pdo, int $userId){
+    $sql = "UPDATE users SET excluded_categories = '[]', category_overrides = '{}' WHERE id = :id; ";
+    $statement = $pdo -> prepare($sql);
     $statement -> bindParam(":id", $userId, PDO::PARAM_INT);
     $statement -> execute();
 
@@ -639,6 +728,7 @@ function clear_records_and_balance(object $pdo, int $userId, bool $alsoClearCate
         $sql = "UPDATE users SET balance = 0"
              . ($alsoClearCategories
                 ? ", categories = '[]', category_overrides = '{}',
+                   excluded_categories = '[]',
                    skip_rename_confirm = 0, skip_remove_confirm = 0"
                 : "")
              . " WHERE id = :id; ";
@@ -671,6 +761,7 @@ function factory_reset_user(object $pdo, int $userId){
            preference outlives the identity it belonged to. */
         $sql = "UPDATE users SET balance = 0, categories = '[]',
                        category_overrides = '{}',
+                       excluded_categories = '[]',
                        skip_rename_confirm = 0, skip_remove_confirm = 0,
                        username = '' WHERE id = :id; ";
         $statement = $pdo -> prepare($sql);

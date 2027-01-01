@@ -24,6 +24,9 @@ try{
         ADD COLUMN IF NOT EXISTS wallet_id INT(11) DEFAULT NULL,
         ADD COLUMN IF NOT EXISTS transfer_wallet_id INT(11) DEFAULT NULL");
 
+    $pdo->exec("ALTER TABLE users
+        ADD COLUMN IF NOT EXISTS excluded_categories VARCHAR(1000) NOT NULL DEFAULT '[]'");
+
     $pdo->exec("INSERT INTO wallets (user_id, name, balance)
         SELECT u.id, 'Actual Wallet', u.balance
         FROM users u
